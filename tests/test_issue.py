@@ -144,6 +144,35 @@ def test_to_submission_problems_are_plain_language():
     assert "line 3" in problems[0]  # fence stripped, so the bad line is line 3
 
 
+def _with_b_code(code: str) -> str:
+    start = body("valid.md").index("```python")
+    end = body("valid.md").index("```", start + 3) + 3
+    return body("valid.md")[:start] + "```python\n" + code + "```" + body("valid.md")[end:]
+
+
+def test_a_python_side_must_define_run():
+    for code in ("def fit(data):\n    return data\n", "import numpy as np\nx = 1\n"):
+        sub, problems = issue.to_submission(issue.parse_issue_body(_with_b_code(code)), title="t")
+        assert sub is None
+        assert problems == ["Side B code must define a function run(data)"], problems
+    for code in (
+        "def run(data):\n    return data\n",
+        "run = lambda data: data\n",
+        "from statistics import fmean as run\n",
+        "import os\nif os.name:\n    def run(data):\n        return data\n",
+    ):
+        sub, problems = issue.to_submission(issue.parse_issue_body(_with_b_code(code)), title="t")
+        assert problems == [] and sub is not None, (code, problems)
+
+
+def test_a_python_syntax_error_is_reported_at_once():
+    text = _with_b_code("def run(data:\n    return data\n")
+    sub, problems = issue.to_submission(issue.parse_issue_body(text), title="t")
+    assert sub is None
+    assert len(problems) == 1 and problems[0].startswith("Side B code is not valid Python")
+    assert "line 1" in problems[0]
+
+
 def test_to_submission_reports_form_and_engine_problems():
     parsed = issue.parse_issue_body(body("hostile_crlf.md"))
     sub, problems = issue.to_submission(parsed, title="t")

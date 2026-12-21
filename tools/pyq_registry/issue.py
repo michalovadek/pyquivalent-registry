@@ -6,6 +6,7 @@ read from the form template itself (``comparison.yml``) so the parser cannot dri
 
 from __future__ import annotations
 
+import ast
 import functools
 import re
 import tomllib
@@ -345,7 +346,53 @@ def to_submission(parsed: ParsedIssue, *, title: str) -> tuple[Submission | None
         if csv is not None:  # the scheme is case-insensitive; store it in lower case
             extra["data"]["csv"] = "https://" + csv[len("https://") :]
         raw = _merge(raw, extra)
+    code_problems = [
+        problem
+        for side, label in (("a", "Side A"), ("b", "Side B"))
+        if raw[side].get("language") == "python"
+        and (problem := python_code_problem(raw[side]["code"], label))
+    ]
     try:
-        return parse_submission(raw), []
+        sub = parse_submission(raw)
     except SubmissionError as e:
-        return None, e.problems
+        return None, code_problems + e.problems
+    return (None, code_problems) if code_problems else (sub, [])
+
+
+def python_code_problem(code: str, label: str) -> str | None:
+    """What is wrong with a Python side's code before it runs, in plain language: it must
+    parse, and it must bind the name ``run`` at module level (a ``def``, an assignment or an
+    import, also inside a top-level ``if``, ``try`` or ``with``), which the engine calls.
+    Without this a user learns of either only after a whole run."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        return f"{label} code is not valid Python (line {e.lineno}: {e.msg})"
+    if _binds_run(tree.body):
+        return None
+    return f"{label} code must define a function run(data)"
+
+
+def _binds_run(statements: list[ast.stmt]) -> bool:
+    for s in statements:
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if s.name == "run":
+                return True
+            continue  # a nested definition is not the module's run
+        if isinstance(s, (ast.Import, ast.ImportFrom)):
+            if any((a.asname or a.name) == "run" for a in s.names):
+                return True
+            continue
+        if isinstance(s, ast.Assign):
+            targets = s.targets
+        elif isinstance(s, (ast.AnnAssign, ast.AugAssign)):
+            targets = [s.target]
+        else:
+            targets = []
+        if any(isinstance(target, ast.Name) and target.id == "run" for target in targets):
+            return True
+        nested = [*getattr(s, "body", []), *getattr(s, "orelse", []), *getattr(s, "finalbody", [])]
+        nested += [x for h in getattr(s, "handlers", []) for x in h.body]
+        if nested and _binds_run(nested):
+            return True
+    return False
