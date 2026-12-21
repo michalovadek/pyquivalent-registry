@@ -40,11 +40,9 @@ class RegistryConfig:
     rotation_daily_budget: int = 30
     max_running_per_author: int = 3  # runner jobs in flight for one submitter's issues
     max_capped_days: int = 7  # capped days in a row before the registry stops retrying
-    # Whether the sides are isolated from the runner user and from each other. Set it to true
-    # only once two engine changes are made and verified on a real runner: the install stage
-    # runs as the side users, and the orchestrator never writes or reads through a path a
-    # side can change. Until then no record claims isolated users: ``stamp`` records every
-    # run as ``shared-user``.
+    # Whether records of Linux runs claim isolated users. The engine runs each side in
+    # systemd units of its own user (--sandbox systemd); while this is false ``stamp``
+    # records every run as ``shared-user``.
     sides_isolated: bool = False
 
 

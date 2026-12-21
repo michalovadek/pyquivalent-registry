@@ -15,8 +15,7 @@ rotation_period_days = 30
 rotation_daily_budget = 30
 max_running_per_author = 3
 max_capped_days = 7
-# Whether the sides are isolated. True only once two engine changes are made and verified on a
-# real runner (the install stage runs as the side users; the orchestrator never writes or
-# reads through a path a side can change). While false, stamp records every run as
+# Whether records of Linux runs claim isolated users. The engine runs each side in systemd
+# units of its own user (--sandbox systemd); while this is false, stamp records every run as
 # shared-user.
 sides_isolated = false

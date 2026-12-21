@@ -6,8 +6,8 @@ holds the small pieces of logic those jobs need. The engine names a run by its o
 records the trigger ``local``; ``stamp`` gives the record the registry's identity (issue
 number, run id, trigger, idempotency key) in the compare job, after checking what the runner
 job could have changed: that it ran on the dispatched OS, with the integrity that OS's
-sandbox gives, on exactly the submission the trusted resolve step wrote. Until the sides are
-isolated (``config.sides_isolated``) every run is recorded as ``shared-user``.
+sandbox gives, on exactly the submission the trusted resolve step wrote. While
+``config.sides_isolated`` is false every run is recorded as ``shared-user``.
 ``verify_for_commit`` repeats those checks in the commit job against its trusted inputs.
 """
 
@@ -39,8 +39,8 @@ _SHARED_NOTE = (
 )
 INTEGRITY_NOTES = {
     "linux": (
-        "the sides ran in systemd units of their own users; the registry does not yet "
-        "count that as isolation (config.toml: sides_isolated)"
+        "the sides ran in systemd units of their own users; the registry records such runs "
+        "as shared-user (config.toml: sides_isolated)"
     ),
     "windows": _SHARED_NOTE,
     "macos": _SHARED_NOTE,
