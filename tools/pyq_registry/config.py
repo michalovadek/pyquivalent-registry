@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config.toml"
+
+def repo_root() -> Path:
+    """The repository's root: the workflow's checkout (``GITHUB_WORKSPACE``) when there is
+    one, because the workflows may run an installed copy of this package (``uv run
+    --no-editable``); otherwise the source tree this module is in."""
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    return Path(workspace) if workspace else Path(__file__).resolve().parents[2]
+
+
+def default_path() -> Path:
+    """``config.toml`` at the repository root."""
+    return repo_root() / "config.toml"
 
 
 @dataclass(frozen=True)
@@ -44,7 +56,7 @@ def _ok(kind: str, v: object) -> bool:
 
 def load(path: Path | None = None) -> RegistryConfig:
     """Load the limits; keys not in the file keep their defaults, unknown keys are an error."""
-    path = DEFAULT_PATH if path is None else Path(path)
+    path = default_path() if path is None else Path(path)
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     kinds = {f.name: str(f.type) for f in fields(RegistryConfig)}
     unknown = sorted(set(raw) - set(kinds))

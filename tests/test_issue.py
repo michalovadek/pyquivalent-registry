@@ -170,6 +170,16 @@ def test_config_file_holds_the_defaults():
         cfg.max_rows = 1  # type: ignore[misc]
 
 
+def test_config_is_read_from_the_workflow_checkout(tmp_path, monkeypatch):
+    """The workflows may run an installed copy of this package (uv run --no-editable): the
+    limits are the checkout's config.toml (GITHUB_WORKSPACE), not a file beside the module."""
+    (tmp_path / "config.toml").write_text("max_rows = 7\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    assert config.load().max_rows == 7
+    monkeypatch.delenv("GITHUB_WORKSPACE")
+    assert config.load() == config.RegistryConfig()
+
+
 def test_config_switches_are_booleans(tmp_path):
     assert config.load().sides_isolated is False
     p = tmp_path / "c.toml"

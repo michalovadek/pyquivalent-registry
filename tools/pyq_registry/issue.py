@@ -17,7 +17,9 @@ import yaml
 from pyquivalent.data import DATASETS
 from pyquivalent.submission import R_VERSION, Submission, SubmissionError, parse_submission
 
-TEMPLATE = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "comparison.yml"
+from . import config
+
+TEMPLATE_PATH = Path(".github") / "ISSUE_TEMPLATE" / "comparison.yml"  # in the repository
 MAX_BODY_CHARS = 65_536  # GitHub's own cap on an issue body
 NO_RESPONSE = "_No response_"
 
@@ -50,7 +52,7 @@ def _form(path: Path) -> Any:
 
 def field_labels(template: Path | None = None) -> dict[str, str]:
     """Map form field id -> label for every field that is rendered into the issue body."""
-    doc = _form(Path(template or TEMPLATE))
+    doc = _form(Path(template or config.repo_root() / TEMPLATE_PATH))
     out: dict[str, str] = {}
     for item in doc.get("body", []):
         if item.get("type") == "markdown" or "id" not in item:
@@ -61,7 +63,7 @@ def field_labels(template: Path | None = None) -> dict[str, str]:
 
 def field_options(template: Path | None = None) -> dict[str, list[str]]:
     """Map dropdown field id -> its allowed values, lower-cased."""
-    doc = _form(Path(template or TEMPLATE))
+    doc = _form(Path(template or config.repo_root() / TEMPLATE_PATH))
     return {
         item["id"]: [str(o).lower() for o in item["attributes"]["options"]]
         for item in doc.get("body", [])
