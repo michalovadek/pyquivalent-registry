@@ -1,0 +1,59 @@
+{
+  "author": "michalovadek",
+  "content_hash": "sha256:0abd6a9e02443285a3cc77446623c25452eb4b6079695f64820122176214b1d7",
+  "created_at": "2026-12-21T05:52:06.802917+00:00",
+  "id": "1",
+  "issue": 1,
+  "rerun": 1,
+  "submission": {
+    "a": {
+      "code": "function(data) {\n  fit <- lm(y ~ x1 + x2, data = data)\n  data.frame(term = names(coef(fit)), estimate = unname(coef(fit)))\n}",
+      "environment": null,
+      "frame": null,
+      "inferred": [],
+      "language": "r",
+      "packages": [],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "b": {
+      "code": "import numpy as np\nimport pandas as pd\n\n\ndef run(data):\n    X = np.column_stack([np.ones(len(data)), data[\"x1\"], data[\"x2\"]])\n    beta = np.linalg.lstsq(X, data[\"y\"].to_numpy(), rcond=None)[0]\n    return pd.DataFrame({\"term\": [\"(Intercept)\", \"x1\", \"x2\"], \"estimate\": beta})",
+      "environment": null,
+      "frame": "pandas",
+      "inferred": [
+        "numpy",
+        "pandas"
+      ],
+      "language": "python",
+      "packages": [],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "compare": {
+      "column_map": {},
+      "keys": null,
+      "order_matters": false,
+      "preset": "statistics"
+    },
+    "data": {
+      "generator": "cross_section/v1",
+      "params": {},
+      "seed": 1,
+      "sizes": [
+        1000
+      ]
+    },
+    "description": "",
+    "os": [
+      "linux"
+    ],
+    "title": "Comparison: OLS with R lm and numpy lstsq",
+    "variation_of": null
+  }
+}
