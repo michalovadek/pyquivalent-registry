@@ -188,12 +188,19 @@ def side_packages(side: dict[str, Any]) -> list[str]:
 def primary_name(side: dict[str, Any]) -> str:
     """The package under test: the side's ``subject``, else its first package (requested
     first, then inferred, in the submission's order) that a name can be made of (not a
-    commit sha or an archive's file name), else its language. Python names are written as
-    PEP 503 normalises them, since PyFixest and pyfixest are one package."""
+    commit sha or an archive's file name), else its language. A Python side's frame
+    library (pandas unless ``frame`` names another) is the data's format: it is the subject
+    only when the side uses nothing else. Python names are written as PEP 503 normalises
+    them, since PyFixest and pyfixest are one package."""
     subject = side.get("subject")
     name = subject.strip() if isinstance(subject, str) and subject.strip() else None
     if name is None:
-        name = next((n for p in side_packages(side) if (n := _package_like(p))), None)
+        names = [n for p in side_packages(side) if (n := _package_like(p))]
+        if side.get("language") == "python":
+            frame = side.get("frame")
+            frame = frame if isinstance(frame, str) and frame else "pandas"
+            names = [n for n in names if norm(n) != frame] + [n for n in names if norm(n) == frame]
+        name = names[0] if names else None
     if name is None:
         lang = side.get("language")
         return lang if isinstance(lang, str) and lang else "unknown"

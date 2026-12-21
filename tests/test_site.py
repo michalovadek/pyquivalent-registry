@@ -646,6 +646,24 @@ def test_labels_are_package_names_not_url_fragments() -> None:
     assert primary_name({"language": "r", "packages": ["MASS"]}) == "MASS"
 
 
+def test_a_python_sides_frame_library_is_not_its_subject() -> None:
+    """pandas sorts before pyfixest, but it is the data's format, not the package under
+    test; it is the subject only when the side uses nothing else."""
+    from pyq_registry.site.model import primary_name, side_label
+
+    fe = {"language": "python", "packages": [], "inferred": ["pandas", "pyfixest"]}
+    assert primary_name(fe) == "pyfixest" and side_label(fe) == "pyfixest"
+    alone = {"language": "python", "packages": [], "inferred": ["pandas"]}
+    assert primary_name(alone) == "pandas"
+    pl = {"language": "python", "frame": "polars", "packages": ["polars", "statsmodels"]}
+    assert primary_name(pl) == "statsmodels"
+    # an R side has no frame library: its first package stays its subject
+    assert (
+        primary_name({"language": "r", "packages": [], "inferred": ["data.table", "fixest"]})
+        == "data.table"
+    )
+
+
 def test_digits_never_read_negative_zero() -> None:
     from pyq_registry.site.model import headline_text, one_decimal
 
