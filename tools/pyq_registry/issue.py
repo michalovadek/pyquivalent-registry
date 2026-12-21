@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 from pyquivalent.data import DATASETS
-from pyquivalent.submission import R_VERSION, Submission, SubmissionError, parse_submission
+from pyquivalent.submission import VERSION, Submission, SubmissionError, parse_submission
 
 from . import config
 
@@ -273,7 +273,7 @@ def check_advanced(extra: dict[str, Any]) -> list[str]:
             elif key == "environment":
                 problems.append(f"`{path}` can't be set in a public submission")
             elif key in ("python", "r"):
-                if not (isinstance(value, str) and R_VERSION.fullmatch(value)):
+                if not (isinstance(value, str) and VERSION.fullmatch(value)):
                     problems.append(
                         f"`{path}` must be a version number such as 3.12 or 4.4.1; "
                         "interpreter paths aren't accepted"
