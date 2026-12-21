@@ -168,6 +168,21 @@ class GitHub:
         path = self._r(f"/actions/workflows/{urllib.parse.quote(file, safe='')}/enable")
         self._request("PUT", path)
 
+    def list_workflow_runs(self, file: str, created_since: datetime) -> list[dict[str, Any]]:
+        """The runs of workflow ``file`` created on or after ``created_since``'s date."""
+        path = self._r(f"/actions/workflows/{urllib.parse.quote(file, safe='')}/runs")
+        since = urllib.parse.quote(">=" + created_since.date().isoformat(), safe="")
+        out: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            got = self._request("GET", f"{path}?created={since}&per_page={PER_PAGE}&page={page}")
+            items = (got or {}).get("workflow_runs")
+            if not isinstance(items, list):
+                raise GitHubError(f"GET {path} gave no run list")
+            out.extend(items)
+            if len(items) < PER_PAGE:
+                return out
+        raise GitHubTruncated(f"{path} has more than {MAX_PAGES * PER_PAGE} runs")
+
     def list_run_artifacts(self, run_id: str) -> list[dict[str, Any]]:
         """The artifacts of workflow run ``run_id`` (name, ``size_in_bytes``, ``expired``)."""
         path = self._r(f"/actions/runs/{urllib.parse.quote(str(run_id), safe='')}/artifacts")

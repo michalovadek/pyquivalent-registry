@@ -46,7 +46,7 @@ def history(*runs):
 
 def plan(
     subs, hist=(), issues=(), *, cfg=CFG, running=0, now=NOW, in_flight_rotations=0,
-    running_by_author=None, in_flight_keys=None,
+    running_by_author=None, in_flight_keys=None, minutes_today=0.0,
 ):  # fmt: skip
     return schedule.plan(
         now,
@@ -58,6 +58,7 @@ def plan(
         in_flight_rotations=in_flight_rotations,
         running_by_author=running_by_author,
         in_flight_keys=in_flight_keys,
+        minutes_today=minutes_today,
     )
 
 
@@ -164,6 +165,37 @@ def test_catch_up_after_gap():
     out = plan(subs, hist, issues, cfg=cfg, now=later)
     assert [d.submission_id for d in out] == ["8", "7", "6", "5", "4"]
     assert all(d.trigger == "rotation" for d in out)
+
+
+def test_daily_minutes_stop_dispatching():
+    subs = [sub(n) for n in range(1, 6)]
+    issues = [issue(n, "queued") for n in range(1, 6)]
+    assert plan(subs, [], issues, minutes_today=600) == []
+    assert plan(subs, [], issues, minutes_today=1e6) == []
+
+
+def test_daily_minutes_cap_the_number_of_dispatches():
+    subs = [sub(n) for n in range(1, 6)]
+    issues = [issue(n, "queued") for n in range(1, 6)]
+    # each dispatch may take a whole job: 60 minutes left is room for one
+    assert len(plan(subs, [], issues, minutes_today=540)) == 1
+    assert len(plan(subs, [], issues, minutes_today=0)) == 5
+
+
+def test_minutes_used_counts_running_jobs_at_their_timeout():
+    def r(created, started, updated, status="completed"):
+        return {"created_at": created, "run_started_at": started, "updated_at": updated,
+                "status": status}  # fmt: skip
+
+    runs = [
+        r("2026-12-16T01:00:00Z", "2026-12-16T01:00:30Z", "2026-12-16T01:20:30Z"),  # 20 min
+        r("2026-12-16T02:00:00Z", "2026-12-16T02:00:00Z", "2026-12-16T02:05:00Z"),  # 5 min
+        r("2026-12-16T11:50:00Z", "2026-12-16T11:50:00Z", "2026-12-16T11:55:00Z", "in_progress"),
+        r("2026-12-16T11:59:00Z", None, "2026-12-16T11:59:00Z", "queued"),
+        r("2026-12-15T23:00:00Z", "2026-12-15T23:00:00Z", "2026-12-16T00:30:00Z"),  # yesterday
+    ]
+    assert schedule.minutes_used(runs, NOW, CFG) == 20 + 5 + 2 * CFG.per_job_minutes
+    assert schedule.minutes_used([], NOW, CFG) == 0.0
 
 
 def test_concurrency_cap():

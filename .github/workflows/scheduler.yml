@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read # submissions, records and history
       issues: write # labels, dispatch and attempt markers
-      actions: write # dispatch run.yml (and intake.yml for missed submissions)
+      actions: write # dispatch run.yml (and intake.yml for missed submissions); read today's runs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

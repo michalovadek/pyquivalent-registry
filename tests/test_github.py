@@ -4,6 +4,7 @@ import io
 import json
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 
 import pytest
 from pyq_registry import github
@@ -46,6 +47,26 @@ def test_headers_and_one_retry_on_5xx(monkeypatch):
     # the token is never forwarded on a redirect
     assert "Authorization" not in req.headers
     assert req.unredirected_hdrs["Authorization"] == "Bearer sekret-token"
+
+
+def test_list_workflow_runs_pages(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    seen = []
+    pages = [
+        {"total_count": 101, "workflow_runs": [{"id": i} for i in range(100)]},
+        {"total_count": 101, "workflow_runs": [{"id": 100}]},
+    ]
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.full_url)
+        return Resp(json.dumps(pages[len(seen) - 1]).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    since = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    runs = github.GitHub("o/r").list_workflow_runs("run.yml", since)
+    assert [r["id"] for r in runs] == list(range(101))
+    assert "/repos/o/r/actions/workflows/run.yml/runs?created=%3E%3D2026-12-16" in seen[0]
+    assert "page=2" in seen[1]
 
 
 def test_missing_token_is_an_error(monkeypatch):

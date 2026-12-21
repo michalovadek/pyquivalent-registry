@@ -206,6 +206,9 @@ class FakeGitHub:
     def enable_workflow(self, file: str) -> None:
         self.enabled.append(file)
 
+    def list_workflow_runs(self, file: str, created_since: datetime) -> list[dict[str, Any]]:
+        return list(getattr(self, "workflow_runs", []))
+
     def list_run_artifacts(self, run_id: str) -> list[dict[str, Any]]:
         return [
             {"name": name, "size_in_bytes": size, "expired": False}

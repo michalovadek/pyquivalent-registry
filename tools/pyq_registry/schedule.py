@@ -272,6 +272,24 @@ def held_back(runs: list[RunSummary], os: str, today: Any) -> list[tuple[str, st
     return out
 
 
+def minutes_used(runs: list[dict[str, Any]], now: datetime, cfg: RegistryConfig) -> float:
+    """Minutes today's run workflows (created on ``now``'s UTC date) have used: a finished
+    run counts from its start to its last update, one not finished at its job timeout
+    (``cfg.per_job_minutes``), as if it were to use all of it."""
+    today = utc(now).date()
+    total = 0.0
+    for r in runs:
+        if not r.get("created_at") or utc(r["created_at"]).date() != today:
+            continue
+        if r.get("status") != "completed":
+            total += cfg.per_job_minutes
+            continue
+        start = r.get("run_started_at") or r["created_at"]
+        end = r.get("updated_at") or start
+        total += max((utc(end) - utc(start)).total_seconds(), 0.0) / 60
+    return total
+
+
 def plan(
     now: datetime,
     *,
@@ -283,6 +301,7 @@ def plan(
     in_flight_rotations: int = 0,
     running_by_author: dict[str, int] | None = None,
     in_flight_keys: set[str] | None = None,
+    minutes_today: float = 0.0,
 ) -> list[Dispatch]:
     """The dispatches to make now. ``running`` is the number of runner jobs in flight and
     ``in_flight_rotations`` how many of them are rotations (they use today's rotation budget).
@@ -290,12 +309,16 @@ def plan(
     no author gets more than ``cfg.max_running_per_author`` at once, and an issue whose
     author is unknown is not dispatched (the cap fails closed). A key in ``in_flight_keys``
     (see ``in_flight``) is not dispatched again while it is in flight. Issues carry the bot's
-    ``comments`` when they are running or retrying."""
+    ``comments`` when they are running or retrying. ``minutes_today`` is what today's runs
+    have used of ``cfg.daily_runner_minutes`` (``minutes_used``); each new dispatch is
+    counted at ``cfg.per_job_minutes``, the longest its runner job may take."""
     now = utc(now)
     today = now.date()
     midnight = datetime.combine(today, datetime.min.time(), tzinfo=now.tzinfo)
     date = today.isoformat()
     slots = cfg.max_concurrent_jobs - running
+    room = max(cfg.daily_runner_minutes - minutes_today, 0.0)
+    slots = min(slots, int(room // cfg.per_job_minutes))
     if slots <= 0:
         return []
     by_issue = {

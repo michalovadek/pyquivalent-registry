@@ -437,6 +437,9 @@ def _schedule(ctx: Ctx) -> int:
         in_flight_rotations=sum(1 for f in flying if f.trigger == "rotation"),
         running_by_author=by_author,
         in_flight_keys={f.key for f in flying},
+        minutes_today=schedule.minutes_used(
+            gh.list_workflow_runs("run.yml", ctx.now), ctx.now, cfg
+        ),
     )
     failed = 0
     for d in plan:
