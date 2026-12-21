@@ -1,0 +1,59 @@
+{
+  "a": {
+    "code": "library(fixest)\nextract <- function(fit) {\n  data.frame(term = names(coef(fit)), estimate = coef(fit), std_error = se(fit), row.names = NULL)\n}\nfunction(data) feols(y ~ x1 + x2 | unit + period, data, vcov = ~unit)",
+    "environment": null,
+    "frame": null,
+    "inferred": [],
+    "language": "r",
+    "packages": [
+      "fixest@0.12.1"
+    ],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "author": "michalovadek",
+  "b": {
+    "code": "import pandas as pd\nimport pyfixest as pf\n\n\ndef run(data):\n    return pf.feols(\"y ~ x1 + x2 | unit + period\", data, vcov={\"CRV1\": \"unit\"})\n\n\ndef extract(fit):\n    return pd.DataFrame({\"estimate\": fit.coef(), \"std_error\": fit.se()})",
+    "environment": null,
+    "frame": "pandas",
+    "inferred": [],
+    "language": "python",
+    "packages": [
+      "pyfixest==0.30.0",
+      "pandas==2.2.3"
+    ],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "compare": {
+    "column_map": {},
+    "keys": null,
+    "order_matters": false,
+    "preset": "statistics"
+  },
+  "content_hash": "sha256:93f85020624085d7afafdd661549d0ee611a2d67f730b401822ce66bdfee8fbc",
+  "created_at": "2026-12-21T06:13:59Z",
+  "data": {
+    "generator": "panel/v1",
+    "params": {},
+    "seed": 1,
+    "sizes": [
+      1000
+    ]
+  },
+  "description": "",
+  "id": "5",
+  "issue": 5,
+  "os": [
+    "linux",
+    "macos"
+  ],
+  "title": "Comparison: pinned fixest and pyfixest on Linux and macOS",
+  "variation_of": null
+}
