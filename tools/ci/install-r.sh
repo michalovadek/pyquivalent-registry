@@ -49,7 +49,9 @@ if [ "$RUNNER_OS" = "Windows" ]; then
   # rig.exe with gsudo.exe and rig-shim.exe, which it calls; kept out of the work directory
   dest="$RUNNER_TEMP/rig"
   mkdir -p "$dest"
-  unzip -q -o "$download/$asset" -d "$dest"
+  # Git Bash on the Windows image has no unzip; Windows' own tar (bsdtar) reads zip files.
+  "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$download/$asset")" \
+    -C "$(cygpath -w "$dest")"
   bin="$dest/bin"
   cygpath -w "$bin" >> "$GITHUB_PATH"
 else
