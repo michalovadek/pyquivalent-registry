@@ -17,7 +17,6 @@ from pyquivalent.submission import load_submission
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 NAMES = ("intake.yml", "noise.yml", "run.yml", "scheduler.yml", "site.yml")
-SANDBOX = ROOT / "tools" / "sandbox" / "linux-sides.sh"
 INSTALL_R = ROOT / "tools" / "ci" / "install-r.sh"
 SCRIPTS = sorted((ROOT / "tools").glob("**/*.sh"))
 PIN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
@@ -260,12 +259,14 @@ def test_runner_job_limits(wfs):
 
 def test_runner_isolates_the_sides_before_running_them(wfs):
     ids = [s.get("id") for s in wfs["run.yml"]["jobs"]["runner"]["steps"] if s.get("id")]
-    order = ["install", "lockdown", "verify", "execute", "stop", "check", "upload"]
+    order = ["resolve", "sides", "install", "verify", "execute", "stop", "check", "upload"]
     assert [i for i in ids if i in order] == order
     run = wfs["run.yml"]
-    for sid in ("lockdown", "verify", "stop"):
+    assert "pyquivalent sandbox-script" in step(run, "runner", "sides")["run"]
+    for sid in ("sides", "verify", "stop"):
         s = step(run, "runner", sid)
-        assert s["if"] == "runner.os == 'Linux'" and "linux-sides.sh" in s["run"]
+        assert s["if"] == "runner.os == 'Linux'" and 'sudo bash "$' in s["run"]
+    assert "lockdown" not in ids
 
 
 def test_install_r_checks_rig():
@@ -280,11 +281,12 @@ def test_runner_stages_and_side_users(wfs):
     for sid, stage in (("install", "install"), ("execute", "execute")):
         script = step(run, "runner", sid)["run"]
         assert f"--stage {stage}" in script
-        assert "--side-user-a pyq-a --side-user-b pyq-b" in script
+        assert "who=(--sandbox systemd)" in script
         assert "--integrity shared-user" in script  # macOS and Windows
         assert "75" in script and "INFRA" in script  # infrastructure failure marker
+    assert f"--side-total {CFG.per_side_minutes * 60}" in step(run, "runner", "execute")["run"]
     assert "umask 0022" in step(run, "runner", "install")["run"]
-    for s in run["jobs"]["runner"]["steps"]:  # group write comes only from the raw/ ACL
+    for s in run["jobs"]["runner"]["steps"]:  # nothing the runner writes is the sides'
         assert "umask 0002" not in s.get("run", ""), s.get("id")
 
 
@@ -377,15 +379,6 @@ def test_shell_scripts_are_strict(path: Path):
     if shellcheck:
         res = subprocess.run([shellcheck, str(path)], capture_output=True, text=True, check=False)
         assert res.returncode == 0, res.stdout
-
-
-def test_sandbox_script_tripwires():
-    """The runtime ``verify`` step is the real guard; these catch an edit that would weaken it."""
-    text = SANDBOX.read_text(encoding="utf-8")
-    assert "2750" in text and "2770" not in text  # the sides cannot write the work root
-    # nothing group- or world-writable and no ACL anywhere under the root except out/raw
-    assert 'find "$ROOT" -path "$OUT_RAW" -prune -o ! -type l -perm /022 -print' in text
-    assert "fs.protected_hardlinks" in text
 
 
 def test_noise_submission_is_a_vs_a():

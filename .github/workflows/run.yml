@@ -1,8 +1,9 @@
 # One comparison run, as three jobs chained with needs: (never workflow_run):
 #
 #   runner   runs the submitted code. permissions: {}, no cache, no persisted credentials.
-#            On Linux each side runs as its own user (pyq-a, pyq-b); after installation
-#            their processes are killed and their network blocked (tools/sandbox).
+#            On Linux every process of a side runs as a systemd unit of its own user
+#            (pyq-a, pyq-b): no network while it executes code, writes only to its own
+#            places, and nothing it starts outlives it (the engine's --sandbox systemd).
 #            macOS and Windows have one shared user, and their records say so.
 #   compare  runs only our code on the runner's artifact. permissions: {}.
 #   commit   checks the record again, commits it with a rebase-and-retry loop, updates
@@ -95,7 +96,8 @@ jobs:
         id: work
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            sudo bash tools/sandbox/linux-sides.sh setup
+            # the engine's sandbox script sets owners and modes once the tools are in
+            sudo install -d -o "$(id -un)" -m 0755 /srv/pyq /srv/pyq/tools
             root=/srv/pyq
           else
             root="$RUNNER_TEMP/pyq"
@@ -103,8 +105,8 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/pyq-logs"
           # What a side must read (the harness inside the tool environment, the Pythons its
-          # environment links to, the environments, the data) lives under the work
-          # directory, which the side users can read but not write (see linux-sides.sh).
+          # environment links to, the data) lives under the work directory, which the side
+          # users can read but not write (see the engine's linux-sides.sh).
           # The uv cache and the logs stay in RUNNER_TEMP, which they cannot enter.
           {
             echo "PYQ_ROOT=$root"
@@ -124,12 +126,20 @@ jobs:
           umask 0022
           uv run --locked --no-editable python -m pyq_registry resolve --out "$PYQ_ROOT/submission"
 
+      - name: Set up the side users (Linux - the engine's sandbox script)
+        id: sides
+        if: runner.os == 'Linux'
+        run: |
+          script="$(uv run --locked --no-editable --offline pyquivalent sandbox-script)"
+          echo "PYQ_SANDBOX_SCRIPT=$script" >> "$GITHUB_ENV"
+          sudo bash "$script" setup "$(command -v uv)"
+
       - name: Install both environments (network on)
         id: install
         run: |
           umask 0022 # raw/ and what the install writes stay writable by the runner user only
           if [ "$RUNNER_OS" = "Linux" ]; then
-            who=(--side-user-a pyq-a --side-user-b pyq-b)
+            who=(--sandbox systemd)
           else
             who=(--integrity shared-user)
           fi
@@ -143,28 +153,25 @@ jobs:
           fi
           exit "$status"
 
-      - name: Lock down the sides (kill their processes, block their network, open out/raw)
-        id: lockdown
-        if: runner.os == 'Linux'
-        run: sudo bash tools/sandbox/linux-sides.sh lockdown
-
-      - name: Verify the sandbox as the side users
+      - name: Check the sandbox from inside units of each side
         id: verify
         if: runner.os == 'Linux'
-        run: sudo bash tools/sandbox/linux-sides.sh verify "$RUNNER_TEMP"
+        run: sudo bash "$PYQ_SANDBOX_SCRIPT" verify "$RUNNER_TEMP"
 
-      - name: Execute (the sides' network is blocked on Linux)
+      - name: Execute (on Linux the sides' units have no network)
         id: execute
         run: |
-          umask 0022 # the sides write only under out/raw, through its inherited ACL
+          umask 0022 # nothing the runner writes is writable by the sides
           if [ "$RUNNER_OS" = "Linux" ]; then
-            who=(--side-user-a pyq-a --side-user-b pyq-b)
+            who=(--sandbox systemd)
           else
             who=(--integrity shared-user)
           fi
           status=0
+          # --side-total: config.toml per_side_minutes x 60
           uv run --locked --no-editable --offline pyquivalent run "$PYQ_ROOT/submission/submission.json" \
-            --out "$PYQ_OUT" --stage execute "${who[@]}" > "$PYQ_LOGS/execute.log" 2>&1 || status=$?
+            --out "$PYQ_OUT" --stage execute "${who[@]}" --side-total 900 \
+            > "$PYQ_LOGS/execute.log" 2>&1 || status=$?
           bash tools/ci/show-log.sh "$PYQ_LOGS/execute.log"
           if [ "$status" -eq 75 ]; then
             echo execute > "$PYQ_LOGS/INFRA"
@@ -175,7 +182,7 @@ jobs:
       - name: Stop the sides (Linux - nothing of theirs may run during the upload)
         id: stop
         if: runner.os == 'Linux'
-        run: sudo bash tools/sandbox/linux-sides.sh stop
+        run: sudo bash "$PYQ_SANDBOX_SCRIPT" stop
 
       - name: Check the artifact (size limit, no links)
         id: check

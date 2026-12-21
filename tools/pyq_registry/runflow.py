@@ -29,8 +29,9 @@ from .state import utc
 
 TRIGGERS = ("new", "rerun", "retry", "rotation", "noise")
 OSES = ("linux", "windows", "macos")
-# Linux runs each side as its own user (tools/sandbox/linux-sides.sh); macOS and Windows
-# runners have one user for everything, and their records say so.
+# Linux runs every process of a side as a systemd unit of its own user (the engine's
+# --sandbox systemd); macOS and Windows runners have one user for everything, and their
+# records say so.
 INTEGRITY_BY_OS = {"linux": "isolated-users", "windows": "shared-user", "macos": "shared-user"}
 _SHARED_NOTE = (
     "single shared user: both sides, their installs and the orchestrator run as one OS user, "
@@ -38,8 +39,8 @@ _SHARED_NOTE = (
 )
 INTEGRITY_NOTES = {
     "linux": (
-        "install stage not sandboxed: installs run as the runner user, and the orchestrator "
-        "writes where the sides can (the side users isolate only the execute stage)"
+        "the sides ran in systemd units of their own users; the registry does not yet "
+        "count that as isolation (config.toml: sides_isolated)"
     ),
     "windows": _SHARED_NOTE,
     "macos": _SHARED_NOTE,

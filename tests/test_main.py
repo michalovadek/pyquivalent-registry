@@ -428,7 +428,7 @@ def test_stamp_claims_no_isolation_until_the_sides_are_isolated(tmp_path):
     rec = read_record(out)
     assert rec["run"]["integrity"] == "shared-user"
     assert rec["run"]["integrity_note"] == runflow.INTEGRITY_NOTES["linux"]
-    assert rec["run"]["integrity_note"].startswith("install stage not sandboxed")
+    assert rec["run"]["integrity_note"].startswith("the sides ran in systemd units")
 
     out = record_dir(tmp_path, "out2", run__integrity="isolated-users", machine__os="linux")
     env = stamp_env(tmp_path, out, PYQ_OS="linux")
