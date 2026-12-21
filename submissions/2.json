@@ -1,0 +1,58 @@
+{
+  "a": {
+    "code": "library(fixest)\nextract <- function(fit) {\n  data.frame(term = names(coef(fit)), estimate = coef(fit), std_error = se(fit), row.names = NULL)\n}\nfunction(data) feols(y ~ x1 + x2 | unit + period, data, vcov = ~unit)",
+    "environment": null,
+    "frame": null,
+    "inferred": [
+      "fixest"
+    ],
+    "language": "r",
+    "packages": [],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "author": "michalovadek",
+  "b": {
+    "code": "import pandas as pd\nimport pyfixest as pf\n\n\ndef run(data):\n    return pf.feols(\"y ~ x1 + x2 | unit + period\", data, vcov={\"CRV1\": \"unit\"})\n\n\ndef extract(fit):\n    return pd.DataFrame({\"estimate\": fit.coef(), \"std_error\": fit.se()})",
+    "environment": null,
+    "frame": "pandas",
+    "inferred": [
+      "pandas",
+      "pyfixest"
+    ],
+    "language": "python",
+    "packages": [],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "compare": {
+    "column_map": {},
+    "keys": null,
+    "order_matters": false,
+    "preset": "statistics"
+  },
+  "content_hash": "sha256:137d11dd3e5acd2fd763885bf4886e422ce947f4669f1e89ab461aa9cfa59515",
+  "created_at": "2026-12-21T05:43:22Z",
+  "data": {
+    "generator": "panel/v1",
+    "params": {},
+    "seed": 1,
+    "sizes": [
+      10000
+    ]
+  },
+  "description": "",
+  "id": "2",
+  "issue": 2,
+  "os": [
+    "linux"
+  ],
+  "title": "Comparison: two-way fixed effects with fixest and pyfixest",
+  "variation_of": null
+}
