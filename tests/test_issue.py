@@ -160,6 +160,7 @@ def test_a_python_side_must_define_run():
         "run = lambda data: data\n",
         "from statistics import fmean as run\n",
         "import os\nif os.name:\n    def run(data):\n        return data\n",
+        "for run in [len]:\n    pass\n",
     ):
         sub, problems = issue.to_submission(issue.parse_issue_body(_with_b_code(code)), title="t")
         assert problems == [] and sub is not None, (code, problems)
