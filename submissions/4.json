@@ -1,0 +1,57 @@
+{
+  "a": {
+    "code": "import numpy as np\n\n\ndef run(data):\n    return np.linalg.lstsq(np.column_stack([np.ones(len(data)), data[\"x1\"]]), data[\"y\"].to_numpy(), rcond=None)[0]",
+    "environment": null,
+    "frame": "pandas",
+    "inferred": [
+      "numpy"
+    ],
+    "language": "python",
+    "packages": [],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "author": "michalovadek",
+  "b": {
+    "code": "import numpy as np\n\n\ndef run(data):\n    X = np.column_stack([np.ones(len(data)), data[\"x1\"]])\n    return np.linalg.solve(X.T @ X, X.T @ data[\"y\"].to_numpy())",
+    "environment": null,
+    "frame": "pandas",
+    "inferred": [
+      "numpy"
+    ],
+    "language": "python",
+    "packages": [],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "compare": {
+    "column_map": {},
+    "keys": null,
+    "order_matters": false,
+    "preset": "statistics"
+  },
+  "content_hash": "sha256:73e5ba2f10d35da703dd56e49127b3c96841a31390f94a9a9a4ba84dd8c8a3db",
+  "created_at": "2026-12-21T05:58:51Z",
+  "data": {
+    "generator": "cross_section/v1",
+    "params": {},
+    "seed": 1,
+    "sizes": [
+      1000
+    ]
+  },
+  "description": "",
+  "id": "4",
+  "issue": 4,
+  "os": [
+    "linux"
+  ],
+  "title": "Comparison: lstsq against the normal equations, again",
+  "variation_of": null
+}
