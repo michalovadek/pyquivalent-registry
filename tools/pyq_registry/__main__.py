@@ -630,7 +630,10 @@ def _commit_apply(ctx: Ctx) -> int:
         )  # fmt: skip
         status = next((c for c in bots if comments.MARKER in str(c.get("body", ""))), None)
         if status is not None:
-            gh.update_comment(status["id"], comments.with_os_results(status["body"], os_name, md))
+            body = comments.with_os_results(status["body"], os_name, md)
+            if doc.get("trigger") == "rerun" and doc.get("published"):
+                body = comments.with_rerun_ran(body, str(doc.get("request") or ""))
+            gh.update_comment(status["id"], body)
         else:
             gh.create_comment(n, comments.with_os_results(comments.MARKER + "\n", os_name, md))
         # Read in that order, a dispatch made in between shows in the comments if it shows in

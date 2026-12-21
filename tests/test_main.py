@@ -1028,6 +1028,32 @@ def test_commit_apply_names_the_trigger(tmp_path):
     assert "trigger" not in md
 
 
+def test_commit_apply_says_the_rerun_ran(tmp_path):
+    """A rerun's published record turns its "Rerun N queued" line into "Rerun N ran"; a
+    held-back record, or a record of another request, leaves the line as it is."""
+    repo = tmp_path / "repo"
+    res = tmp_path / "commit.json"
+
+    def apply(request: str, published: bool) -> str:
+        res.write_text(json.dumps({"submission_id": "1", "run_id": RID, "os": "linux",
+                                   "trigger": "rerun", "request": request,
+                                   "published": published, "comment": "**Results**",
+                                   "paths": [], "problems": []}), encoding="utf-8")  # fmt: skip
+        assert cli(["commit-apply", "--repo", str(repo), "--result", str(res)], gh,
+                   environ(tmp_path)) == 0  # fmt: skip
+        return gh.find_bot_comment(1, comments.MARKER)["body"]
+
+    gh = fake(make_issue(1, labels=("pyq:submission", "pyq:running")))
+    status_issue(gh)
+    st = gh.find_bot_comment(1, comments.MARKER)
+    queued = comments.rerun_block(["**Rerun 2 queued** with the latest releases."])
+    gh.update_comment(st["id"], comments.with_rerun(st["body"], queued))
+    assert "**Rerun 2 queued**" in apply("2", published=False)  # held back: not served
+    assert "**Rerun 2 queued**" in apply("1", published=True)  # an older request
+    body = apply("2", published=True)
+    assert "queued" not in body and "**Rerun 2 ran**; its results are above." in body
+
+
 def test_noise_report_counts_finalize_requeues_apart(tmp_path):
     """M3: the health check counts the reaper's requeues and finalize's separately."""
     gh = fake(make_issue(1))

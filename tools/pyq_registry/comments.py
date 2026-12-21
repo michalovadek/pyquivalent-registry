@@ -174,6 +174,17 @@ def with_rerun(body: str, block: str) -> str:
     return _put(body, _RERUN_RE, block)
 
 
+def with_rerun_ran(body: str, request: str) -> str:
+    """``body`` whose rerun block, if it is about request ``request`` (queued or recorded),
+    says that the rerun ran; any other rerun block stays as it is."""
+    m = _RERUN_RE.search(body)
+    if not request.isdigit() or m is None:
+        return body
+    if not re.search(rf"\*\*Rerun {request} (?:queued|recorded)\*\*", m.group(0)):
+        return body
+    return with_rerun(body, rerun_block([f"**Rerun {request} ran**; its results are above."]))
+
+
 def with_results(body: str, md: str) -> str:
     """``body`` with its results block replaced by ``md`` (or appended). Markers inside
     ``md`` are removed, so it cannot forge a block."""
