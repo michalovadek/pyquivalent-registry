@@ -8,7 +8,7 @@ requires-python = ">=3.12"
 dependencies = ["pyquivalent", "pyyaml>=6"]
 
 [tool.uv.sources]
-pyquivalent = { git = "https://github.com/michalovadek/pyquivalent", rev = "cb753ebbe8a8ef2714a7e42b93ecf812edd350ae" }
+pyquivalent = { git = "https://github.com/michalovadek/pyquivalent", rev = "4e88a12c525c67b4a14800c211eb772e781142d4" }
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14.0"]
