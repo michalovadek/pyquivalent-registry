@@ -72,8 +72,8 @@ uv sync
 uv run pytest -q
 ```
 
-The tests need no network and no GitHub token. The registry takes pyquivalent from a release
-tag, set in `pyproject.toml`.
+The tests need no network and no GitHub token. The registry pins the version of pyquivalent
+it uses in `pyproject.toml`.
 
 ## Licence
 
