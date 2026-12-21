@@ -1,0 +1,75 @@
+name: Submit a comparison
+description: Compare two implementations of the same computation (usually R and Python).
+title: "Comparison: "
+labels: ["pyq:submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Give the code for both sides. Each side is a function that takes the data and returns a
+        table or a vector. Or it returns a model, and the code also defines extract(result) to
+        make the table: the function is what's timed, extract is timed apart. Prefer the
+        package's own accessors (coef(), se()) to wrappers such as broom, so the comparison is
+        about the package. Wrap code in a fenced block (three backticks). Put packages and
+        versions in the advanced box, or let them be inferred from the code.
+  - type: dropdown
+    id: a_language
+    attributes:
+      label: Side A language
+      options: ["r", "python"]
+    validations:
+      required: true
+  - type: textarea
+    id: a_code
+    attributes:
+      label: Side A code
+      description: R- or Python code defining the function, in a fenced block.
+    validations:
+      required: true
+  - type: dropdown
+    id: b_language
+    attributes:
+      label: Side B language
+      options: ["r", "python"]
+    validations:
+      required: true
+  - type: textarea
+    id: b_code
+    attributes:
+      label: Side B code
+      description: R- or Python code defining the function, in a fenced block.
+    validations:
+      required: true
+  - type: dropdown
+    id: data
+    attributes:
+      label: Data
+      options: ["panel/v1", "cross_section/v1", "nist/longley", "nist/filip"]
+    validations:
+      required: true
+  - type: checkboxes
+    id: sizes
+    attributes:
+      label: Sizes (rows)
+      description: Only used by generated data. Leave empty for 10,000.
+      options:
+        - label: "1,000"
+        - label: "10,000"
+        - label: "100,000"
+        - label: "1,000,000"
+  - type: checkboxes
+    id: os
+    attributes:
+      label: Operating systems
+      description: Leave empty for linux.
+      options:
+        - label: "linux"
+        - label: "windows"
+        - label: "macos"
+  - type: textarea
+    id: advanced
+    attributes:
+      label: Advanced settings (TOML)
+      description: Optional. Same keys as a submission file, for example [a] packages, threads and subject (the package under test), [data.params], [compare] keys.
+    validations:
+      required: false

@@ -1,0 +1,22 @@
+# Registry limits, read by pyq_registry.config.load().
+per_side_minutes = 15
+per_job_minutes = 60
+max_rows = 1_000_000
+max_rows_macos = 100_000
+max_output_mb = 50
+# the runner's raw artifact (data, outputs of both sides for every pair and size, logs)
+max_raw_artifact_mb = 2000
+submissions_per_day = 5
+reruns_per_day = 10
+min_account_age_days = 30
+max_concurrent_jobs = 14
+daily_runner_minutes = 600
+rotation_period_days = 30
+rotation_daily_budget = 30
+max_running_per_author = 3
+max_capped_days = 7
+# Whether the sides are isolated. True only once two engine changes are made and verified on a
+# real runner (the install stage runs as the side users; the orchestrator never writes or
+# reads through a path a side can change). While false, stamp records every run as
+# shared-user.
+sides_isolated = false

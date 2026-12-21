@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+import urllib.request
+
+import pytest
+from pyq_registry import github
+
+
+class Resp(io.BytesIO):
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://x", code, "boom", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+
+
+def test_headers_and_one_retry_on_5xx(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "sekret-token")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(req)
+        if len(calls) == 1:
+            raise http_error(502)
+        return Resp(json.dumps({"id": 5, "body": "x"}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(github.time, "sleep", lambda s: None)
+    gh = github.GitHub("o/r")
+    assert gh.create_comment(3, "hi")["id"] == 5
+    assert len(calls) == 2
+    req = calls[-1]
+    assert req.full_url == "https://api.example.test/repos/o/r/issues/3/comments"
+    assert req.get_header("User-agent") == "pyquivalent-registry"
+    assert json.loads(req.data) == {"body": "hi"}
+    # the token is never forwarded on a redirect
+    assert "Authorization" not in req.headers
+    assert req.unredirected_hdrs["Authorization"] == "Bearer sekret-token"
+
+
+def test_missing_token_is_an_error(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    with pytest.raises(github.GitHubError):
+        github.GitHub("o/r")
+
+
+def test_find_bot_comment_trusts_only_our_bot(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.delenv("PYQ_BOT_LOGIN", raising=False)
+    page = [
+        {"id": 1, "body": "<!-- m -->", "user": {"type": "User", "login": "alice"}},
+        {"id": 2, "body": "<!-- m -->", "user": {"type": "Bot", "login": "other-app[bot]"}},
+        {"id": 3, "body": "<!-- m --> hi", "user": {"type": "Bot", "login": "github-actions[bot]"}},
+        {"id": 4, "body": "<!-- m -->", "user": {"type": "User", "login": "my-app[bot]"}},
+    ]
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=None: Resp(json.dumps(page).encode())
+    )
+    assert github.GitHub("o/r").find_bot_comment(1, "<!-- m -->")["id"] == 3
+    assert not github.is_bot({"user": {"type": "Bot", "login": "other-app[bot]"}})
+    monkeypatch.setenv("PYQ_BOT_LOGIN", "my-app[bot]")  # the login is what counts
+    assert github.GitHub("o/r").find_bot_comment(1, "<!-- m -->")["id"] == 4
+
+
+def test_4xx_is_not_retried_and_persistent_5xx_gives_two_calls(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "sekret-token")
+    monkeypatch.setattr(github.time, "sleep", lambda s: None)
+    calls = []
+
+    def failing(code):
+        def fake(req, timeout=None):
+            calls.append(req)
+            raise http_error(code)
+
+        return fake
+
+    monkeypatch.setattr(urllib.request, "urlopen", failing(403))
+    with pytest.raises(github.GitHubError):
+        github.GitHub("o/r").get_issue(1)
+    assert len(calls) == 1
+    calls.clear()
+    monkeypatch.setattr(urllib.request, "urlopen", failing(503))
+    with pytest.raises(github.GitHubError) as e:
+        github.GitHub("o/r").get_issue(1)
+    assert len(calls) == 2
+    assert "sekret-token" not in str(e.value)
+
+
+def test_timeout_and_bad_json_become_github_errors(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+
+    def slow(req, timeout=None):
+        raise TimeoutError("slow")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    with pytest.raises(github.GitHubError):
+        github.GitHub("o/r").get_issue(1)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Resp(b"<html>"))
+    with pytest.raises(github.GitHubError):
+        github.GitHub("o/r").get_issue(1)
+
+
+def test_list_repo_comments_adds_issue_number(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    from datetime import UTC, datetime
+
+    page = [{"id": 1, "issue_url": "https://api.github.com/repos/o/r/issues/42"}]
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=None: Resp(json.dumps(page).encode())
+    )
+    out = github.GitHub("o/r").list_repo_comments(datetime(2026, 1, 1, tzinfo=UTC))
+    assert out[0]["issue_number"] == 42
+
+
+def test_bad_utf8_and_truncation(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Resp(b"\xff\xfe"))
+    with pytest.raises(github.GitHubError):
+        github.GitHub("o/r").get_issue(1)
+    full = json.dumps([{"id": i} for i in range(github.PER_PAGE)]).encode()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Resp(full))
+    with pytest.raises(github.GitHubTruncated):
+        github.GitHub("o/r").list_repo_comments(__import__("datetime").datetime(2026, 1, 1))

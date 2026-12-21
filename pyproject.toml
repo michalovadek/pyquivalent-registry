@@ -1,0 +1,32 @@
+[project]
+name = "pyq-registry"
+version = "0.1.0"
+description = "Registry automation for pyquivalent: issue intake, scheduling, records and the static site."
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["pyquivalent", "pyyaml>=6"]
+
+[tool.uv.sources]
+pyquivalent = { git = "https://github.com/michalovadek/pyquivalent", tag = "v0.1.1" }
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "tools"
+
+[dependency-groups]
+dev = ["pytest", "ruff", "ty", "types-pyyaml"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tools"]

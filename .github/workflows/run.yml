@@ -1,0 +1,336 @@
+# One comparison run, as three jobs chained with needs: (never workflow_run):
+#
+#   runner   runs the submitted code. permissions: {}, no cache, no persisted credentials.
+#            On Linux each side runs as its own user (pyq-a, pyq-b); after installation
+#            their processes are killed and their network blocked (tools/sandbox).
+#            macOS and Windows have one shared user, and their records say so.
+#   compare  runs only our code on the runner's artifact. permissions: {}.
+#   commit   checks the record again, commits it with a rebase-and-retry loop, updates
+#            the issue and dispatches the site build.
+#   finalize when any job failed or was cancelled: requeue the run at once (or cap it, or
+#            close it if it was committed), instead of waiting hours for the reaper. Its
+#            comment names the job that did not complete and carries the run's terminal
+#            marker, so the scheduler stops counting the run as in flight.
+#
+# The scheduler counts a dispatch as in flight for the runner, compare and commit timeouts
+# plus a margin (pyq_registry.runflow.in_flight_window; a test checks it against this file).
+#
+# Dispatched through the API by the scheduler (and noise.yml). The inputs reach scripts only
+# through env:, and the commands check them again.
+name: run
+run-name: run ${{ inputs.submission_id }} on ${{ inputs.os }} (${{ inputs.trigger }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      submission_id:
+        description: Submission id (the issue number, or noise)
+        required: true
+        type: string
+      run_id:
+        description: Run id, <UTC yyyymmddTHHMMSS>-<os>-<6 hex of the key>
+        required: true
+        type: string
+      trigger:
+        description: Why the run was dispatched
+        required: true
+        type: choice
+        options: [new, rerun, retry, rotation, noise]
+      os:
+        description: Operating system
+        required: true
+        type: choice
+        options: [linux, windows, macos]
+      request:
+        description: The /rerun request number (rerun runs)
+        required: false
+        type: string
+        default: ""
+      key:
+        description: Idempotency key (64 hex digits)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: run-${{ inputs.submission_id }}-${{ inputs.os }}
+  cancel-in-progress: false
+
+env:
+  PYQ_SUBMISSION_ID: ${{ inputs.submission_id }}
+  PYQ_RUN_ID: ${{ inputs.run_id }}
+  PYQ_TRIGGER: ${{ inputs.trigger }}
+  PYQ_OS: ${{ inputs.os }}
+  PYQ_REQUEST: ${{ inputs.request }}
+  PYQ_KEY: ${{ inputs.key }}
+
+jobs:
+  runner:
+    name: Run the submitted code
+    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 60 # config.toml per_job_minutes
+    # No step restores or saves a cache: setup-uv has enable-cache: false, and
+    # tools/ci/install-r.sh caches nothing.
+    outputs:
+      content_hash: ${{ steps.resolve.outputs.content_hash }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Install rig and the current R release (rig pinned by version and SHA-256)
+        id: r
+        run: bash tools/ci/install-r.sh
+
+      - name: Work directory (Linux - create the side users pyq-a and pyq-b)
+        id: work
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo bash tools/sandbox/linux-sides.sh setup
+            root=/srv/pyq
+          else
+            root="$RUNNER_TEMP/pyq"
+            mkdir -p "$root/tools"
+          fi
+          mkdir -p "$RUNNER_TEMP/pyq-logs"
+          # What a side must read (the harness inside the tool environment, the Pythons its
+          # environment links to, the environments, the data) lives under the work
+          # directory, which the side users can read but not write (see linux-sides.sh).
+          # The uv cache and the logs stay in RUNNER_TEMP, which they cannot enter.
+          {
+            echo "PYQ_ROOT=$root"
+            echo "PYQ_OUT=$root/out"
+            echo "PYQ_CACHE=$root/cache"
+            echo "UV_PROJECT_ENVIRONMENT=$root/tools/venv"
+            echo "UV_PYTHON_INSTALL_DIR=$root/tools/python"
+            echo "UV_CACHE_DIR=$RUNNER_TEMP/pyq-uv-cache"
+            echo "PYQ_LOGS=$RUNNER_TEMP/pyq-logs"
+          } >> "$GITHUB_ENV"
+
+      - name: Resolve git references (trusted - no submitted code has run yet)
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # holds no permissions here: only a higher API rate limit
+        run: |
+          umask 0022
+          uv run --locked --no-editable python -m pyq_registry resolve --out "$PYQ_ROOT/submission"
+
+      - name: Install both environments (network on)
+        id: install
+        run: |
+          umask 0022 # raw/ and what the install writes stay writable by the runner user only
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            who=(--side-user-a pyq-a --side-user-b pyq-b)
+          else
+            who=(--integrity shared-user)
+          fi
+          status=0
+          uv run --locked --no-editable pyquivalent run "$PYQ_ROOT/submission/submission.json" \
+            --out "$PYQ_OUT" --stage install "${who[@]}" > "$PYQ_LOGS/install.log" 2>&1 || status=$?
+          bash tools/ci/show-log.sh "$PYQ_LOGS/install.log"
+          if [ "$status" -eq 75 ]; then
+            echo install > "$PYQ_LOGS/INFRA"
+            echo "::error title=Infrastructure failure::the install stage exited 75; nothing is published and finalize requeues the run at once"
+          fi
+          exit "$status"
+
+      - name: Lock down the sides (kill their processes, block their network, open out/raw)
+        id: lockdown
+        if: runner.os == 'Linux'
+        run: sudo bash tools/sandbox/linux-sides.sh lockdown
+
+      - name: Verify the sandbox as the side users
+        id: verify
+        if: runner.os == 'Linux'
+        run: sudo bash tools/sandbox/linux-sides.sh verify "$RUNNER_TEMP"
+
+      - name: Execute (the sides' network is blocked on Linux)
+        id: execute
+        run: |
+          umask 0022 # the sides write only under out/raw, through its inherited ACL
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            who=(--side-user-a pyq-a --side-user-b pyq-b)
+          else
+            who=(--integrity shared-user)
+          fi
+          status=0
+          uv run --locked --no-editable --offline pyquivalent run "$PYQ_ROOT/submission/submission.json" \
+            --out "$PYQ_OUT" --stage execute "${who[@]}" > "$PYQ_LOGS/execute.log" 2>&1 || status=$?
+          bash tools/ci/show-log.sh "$PYQ_LOGS/execute.log"
+          if [ "$status" -eq 75 ]; then
+            echo execute > "$PYQ_LOGS/INFRA"
+            echo "::error title=Infrastructure failure::the execute stage exited 75; nothing is published and finalize requeues the run at once"
+          fi
+          exit "$status"
+
+      - name: Stop the sides (Linux - nothing of theirs may run during the upload)
+        id: stop
+        if: runner.os == 'Linux'
+        run: sudo bash tools/sandbox/linux-sides.sh stop
+
+      - name: Check the artifact (size limit, no links)
+        id: check
+        run: uv run --locked --no-editable --offline python -m pyq_registry size-check --kind raw --dir "$PYQ_OUT/raw"
+
+      - name: Upload the raw outputs
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw
+          path: ${{ env.PYQ_OUT }}/raw
+          retention-days: 3
+          if-no-files-found: error
+
+  compare:
+    name: Compare (our code only)
+    needs: runner
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 30 # runflow.COMPARE_MINUTES
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Download the raw outputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: raw
+          path: ${{ runner.temp }}/out/raw
+
+      - name: Check the artifact before reading it
+        run: uv run --locked python -m pyq_registry size-check --kind raw --dir "$RUNNER_TEMP/out/raw"
+
+      - name: Compare (our code only; nothing from the artifact is executed)
+        run: |
+          status=0
+          uv run --locked pyquivalent compare "$RUNNER_TEMP/out" > "$RUNNER_TEMP/compare.log" 2>&1 || status=$?
+          bash tools/ci/show-log.sh "$RUNNER_TEMP/compare.log"
+          exit "$status"
+
+      - name: Stamp the record with the dispatch
+        env:
+          PYQ_CONTENT_HASH: ${{ needs.runner.outputs.content_hash }}
+        run: uv run --locked python -m pyq_registry stamp --out "$RUNNER_TEMP/out"
+
+      - name: Upload the record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result
+          path: |
+            ${{ runner.temp }}/out/record.json
+            ${{ runner.temp }}/out/envs/
+          retention-days: 3
+          if-no-files-found: error
+
+  commit:
+    name: Commit the record
+    needs: [runner, compare] # runner: the resolve step's content hash, checked again here
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # runflow.COMMIT_MINUTES
+    permissions:
+      contents: write # records/, pending/ and envs/
+      issues: write # the status comment and labels
+      actions: write # read the artifact's size; dispatch the site build
+    # One commit job per submission at a time, so the per-OS updates of the status comment
+    # never overwrite each other. GitHub keeps only one pending job per group: a third
+    # commit arriving while one runs and one waits cancels the waiting one, and finalize
+    # then requeues that run.
+    concurrency:
+      group: commit-${{ inputs.submission_id }}
+      cancel-in-progress: false
+    env:
+      BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Check the record's size through the API before downloading it
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m pyq_registry size-check --kind result --artifact result
+
+      - name: Download the record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: result
+          path: ${{ runner.temp }}/result
+
+      - name: Check the record again and place it (files only)
+        env:
+          PYQ_CONTENT_HASH: ${{ needs.runner.outputs.content_hash }}
+        run: uv run --locked python -m pyq_registry commit --artifact "$RUNNER_TEMP/result" --result "$RUNNER_TEMP/commit.json"
+
+      - name: Commit and push the record
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          paths=()
+          for d in records pending envs; do
+            if [ -d "$d" ]; then
+              paths+=("$d")
+            fi
+          done
+          if [ "${#paths[@]}" -eq 0 ]; then
+            echo "::error::the commit step placed no files"
+            exit 1
+          fi
+          git add -A -- "${paths[@]}"
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Record run $PYQ_RUN_ID"
+          bash tools/ci/push-with-retry.sh "$BRANCH"
+
+      - name: Update the issue and dispatch the site build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYQ_SITE_URL: ${{ vars.PYQ_SITE_URL }}
+        run: uv run --locked python -m pyq_registry commit-apply --result "$RUNNER_TEMP/commit.json"
+
+  finalize:
+    name: Requeue a failed or cancelled run
+    needs: [runner, compare, commit]
+    if: failure() || cancelled() || contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the records: a failure after the push is closed, not requeued
+      issues: write # the state label and the attempt or cap comment
+    # Uses only the dispatch inputs (PYQ_*); it reads no artifact of this run.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Requeue, cap or close the run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # what happened, for the comment: success, failure, cancelled or skipped
+          PYQ_RESULT_RUNNER: ${{ needs.runner.result }}
+          PYQ_RESULT_COMPARE: ${{ needs.compare.result }}
+          PYQ_RESULT_COMMIT: ${{ needs.commit.result }}
+        run: uv run --locked python -m pyq_registry finalize

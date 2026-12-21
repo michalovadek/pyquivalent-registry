@@ -1,0 +1,42 @@
+# The weekly health check. It reports (one pyq:health issue, never a duplicate) when at least
+# 2 of the last 4 A-vs-A noise runs had a speed interval that excludes 1, or when in the last
+# 7 days the reaper requeued more than 20 runs (no report within 7 hours) or finalize
+# requeued more than 20 (a job failed or was cancelled); the two are counted apart. Then it
+# dispatches this week's noise run (noise/avsa.toml, Linux) through run.yml with trigger
+# noise, so the noise record takes the same runner, compare and commit path as every other
+# record.
+name: noise
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: noise
+  cancel-in-progress: false
+
+jobs:
+  noise:
+    name: Health check and noise run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the noise records
+      issues: write # the health issue; counting the reaper's and finalize's requeues
+      actions: write # dispatch run.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Health check and this week's A-vs-A run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m pyq_registry noise-report --dispatch

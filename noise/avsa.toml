@@ -1,0 +1,39 @@
+# The weekly noise check (noise.yml): the same code on both sides, so any speed difference
+# is measurement noise. An interval that excludes 1 in at least 2 of the last 4 runs opens a
+# pyq:health issue (pyq_registry noise-report). Runs on Linux only, through run.yml.
+title = "Noise check: numpy lstsq against itself"
+description = "A-vs-A: identical Python sides measure the noise of the speed protocol."
+os = ["linux"]
+
+[a]
+language = "python"
+packages = ["numpy", "pandas"]
+code = '''
+import numpy as np
+import pandas as pd
+
+def run(data):
+    names = ["x1", "x2"]
+    X = np.column_stack([np.ones(len(data))] + [np.asarray(data[n], dtype=float) for n in names])
+    beta = np.linalg.lstsq(X, np.asarray(data["y"], dtype=float), rcond=None)[0]
+    return pd.Series(beta, index=["(Intercept)"] + names)
+'''
+
+[b]
+language = "python"
+packages = ["numpy", "pandas"]
+code = '''
+import numpy as np
+import pandas as pd
+
+def run(data):
+    names = ["x1", "x2"]
+    X = np.column_stack([np.ones(len(data))] + [np.asarray(data[n], dtype=float) for n in names])
+    beta = np.linalg.lstsq(X, np.asarray(data["y"], dtype=float), rcond=None)[0]
+    return pd.Series(beta, index=["(Intercept)"] + names)
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [100000]
+seed = 1

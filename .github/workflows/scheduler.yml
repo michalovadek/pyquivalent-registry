@@ -1,0 +1,43 @@
+# Scheduler: requeue stuck runs, then dispatch due runs of run.yml (new submissions and
+# /rerun requests first, then retries, then rotation; capped by free runner slots). Hourly,
+# and on demand from intake. It only reads the repository; queue state lives in labels.
+name: scheduler
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: scheduler
+  cancel-in-progress: false
+
+jobs:
+  schedule:
+    name: Reap and schedule
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # submissions, records and history
+      issues: write # labels, dispatch and attempt markers
+      actions: write # dispatch run.yml (and intake.yml for missed submissions)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Requeue runs stuck as running
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m pyq_registry reap
+
+      - name: Dispatch due runs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m pyq_registry schedule

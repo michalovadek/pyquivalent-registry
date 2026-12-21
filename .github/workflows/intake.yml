@@ -1,0 +1,101 @@
+# Intake: validate a new or edited submission issue, or a /rerun comment, and keep the
+# issue's status comment. It never runs submitted code.
+#
+# Issue and comment text reach the commands only through the event file ($GITHUB_EVENT_PATH);
+# no ${{ }} expression appears in a run: script. Files are committed and pushed first, and
+# only then are labels and comments written (prepare -> push -> apply), so GitHub never
+# shows a state the repository does not have. Runs are serialised: the rate limits count
+# through the API and rely on it. GitHub keeps only one pending run per concurrency group,
+# so a burst can drop an intake run; the scheduler's sweep dispatches this workflow
+# (workflow_dispatch) for submissions that no run processed.
+#
+# issue_comment (for /rerun) is a privileged trigger: the job runs this repository's own
+# workflow with write permissions on every new comment anyone can post. It is used the
+# documented safe way (an accepted risk):
+#   - the comment is read only from $GITHUB_EVENT_PATH by our own code, never interpolated;
+#   - nothing named by the event is checked out: always the default branch, never a pull
+#     request or other head (pull request comments are skipped altogether);
+#   - only new comments (action == created) are handled, by people, on open, unlocked
+#     submission issues (the command checks again);
+#   - the permissions are the three this job needs, and no secret besides the job token.
+#
+# An edit counts only when the issue's author makes it on an issue that has no snapshot yet
+# (no queued, running, done or retrying label); every other edit is dropped before a runner
+# starts, so edits cannot crowd the serialised intake group (the command checks again).
+name: intake
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: intake
+  cancel-in-progress: false
+
+jobs:
+  intake:
+    name: Intake
+    # A cheap filter before a runner starts; the commands check everything again.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.issue.labels.*.name, 'pyq:submission') &&
+      !github.event.issue.pull_request &&
+      ((github.event_name == 'issues' && github.event.action == 'opened') ||
+      (github.event_name == 'issues' && github.event.action == 'edited' &&
+      github.event.sender.login == github.event.issue.user.login &&
+      !contains(github.event.issue.labels.*.name, 'pyq:queued') &&
+      !contains(github.event.issue.labels.*.name, 'pyq:running') &&
+      !contains(github.event.issue.labels.*.name, 'pyq:done') &&
+      !contains(github.event.issue.labels.*.name, 'pyq:retrying')) ||
+      (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+      startsWith(github.event.comment.body, '/rerun'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # snapshots and /rerun requests under submissions/
+      issues: write # labels and the status comment
+      actions: write # wake the scheduler; keep the cron workflows enabled (60-day rule)
+    env:
+      BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Prepare the submission or /rerun request (files only)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m pyq_registry intake --result "$RUNNER_TEMP/intake.json"
+
+      - name: Commit and push the files
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -d submissions ]; then
+            echo "No files to commit."
+            exit 0
+          fi
+          git add -A -- submissions
+          if git diff --cached --quiet; then
+            echo "No files to commit."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Intake: submission files"
+          bash tools/ci/push-with-retry.sh "$BRANCH"
+
+      - name: Apply labels and the status comment
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m pyq_registry intake-apply --result "$RUNNER_TEMP/intake.json"
