@@ -92,7 +92,7 @@ jobs:
         id: r
         run: bash tools/ci/install-r.sh
 
-      - name: Work directory (Linux - create the side users pyq-a and pyq-b)
+      - name: Work directory (/srv/pyq on Linux, RUNNER_TEMP elsewhere)
         id: work
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
