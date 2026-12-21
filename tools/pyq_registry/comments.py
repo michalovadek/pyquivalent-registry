@@ -87,7 +87,10 @@ def _summary(sub: Submission, *, rotation_days: int, heading: str) -> list[str]:
     source = d.source
     sizes = ", ".join(f"{s:,}" for s in d.sizes)
     if pa and pb:
-        when = "Both sides are pinned, so this runs once. Comment `/rerun` to run it again."
+        when = (
+            "Both sides are pinned, so this runs once. "
+            "Comment `/rerun` to run it with the latest releases."
+        )
     else:
         when = (
             f"At least one side tracks the latest release, so it is rechecked every "

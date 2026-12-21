@@ -508,3 +508,18 @@ def test_checkbox_lines_parse_in_linear_time():
     assert checked(line) == ["a" + " " * 60_000 + "b"]
     assert time.perf_counter() - t < 0.5  # the quadratic pattern took about 10 s here
     assert checked("- [x]   10,000  \n- [ ] 100\n* [X] macos") == ["10,000", "macos"]
+
+
+def test_a_pinned_submission_is_told_what_a_rerun_runs():
+    """A rerun takes the latest releases, not the pins: the acceptance says so."""
+    from pyq_registry import comments
+    from pyquivalent.submission import parse_submission
+
+    side = {"language": "python", "code": "import numpy\ndef run(data):\n    return data\n",
+            "packages": ["numpy==2.1.0"]}  # fmt: skip
+    sub = parse_submission(
+        {"title": "t", "a": side, "b": side, "data": {"generator": "panel/v1", "sizes": [1000]}}
+    )
+    text = comments.accepted(sub, rotation_days=30, heading="**Accepted.**")
+    assert "Both sides are pinned, so this runs once." in text
+    assert "Comment `/rerun` to run it with the latest releases." in text
