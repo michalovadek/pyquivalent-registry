@@ -1,0 +1,61 @@
+{
+  "a": {
+    "code": "extract <- function(fit) {\n  as.data.frame(cbind(coef(summary(fit)), confint.default(fit)))\n}\nfunction(data) glm(y ~ x1 + x2, family = poisson, data = data)",
+    "environment": null,
+    "frame": null,
+    "inferred": [],
+    "language": "r",
+    "packages": [],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "author": "michalovadek",
+  "b": {
+    "code": "import statsmodels.api as sm\nimport statsmodels.formula.api as smf\n\n\ndef run(data):\n    return smf.glm(\"y ~ x1 + x2\", data=data, family=sm.families.Poisson()).fit()\n\n\ndef extract(fit):\n    return fit.summary2().tables[1]",
+    "environment": null,
+    "frame": "pandas",
+    "inferred": [
+      "statsmodels"
+    ],
+    "language": "python",
+    "packages": [],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": null
+  },
+  "compare": {
+    "column_map": {},
+    "keys": null,
+    "order_matters": false,
+    "preset": "statistics"
+  },
+  "content_hash": "sha256:05fa0d22c161ba780025ef463d51672caf3c662b7820df97c2e0f5d3f0ab6aed",
+  "created_at": "2026-12-30T02:31:43Z",
+  "data": {
+    "generator": "cross_section/v1",
+    "params": {
+      "outcome": {
+        "model": "poisson"
+      }
+    },
+    "seed": 1,
+    "sizes": [
+      1000,
+      10000
+    ]
+  },
+  "description": "",
+  "id": "7",
+  "issue": 7,
+  "os": [
+    "linux",
+    "windows"
+  ],
+  "title": "Comparison: Poisson regression with R glm and statsmodels",
+  "variation_of": null
+}
