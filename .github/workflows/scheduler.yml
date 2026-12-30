@@ -1,6 +1,6 @@
-# Scheduler: requeue stuck runs, then dispatch due runs of run.yml (new submissions and
-# /rerun requests first, then retries, then rotation; capped by free runner slots). Hourly,
-# and on demand from intake. It only reads the repository; queue state lives in labels.
+# Scheduler: requeue stuck runs, then dispatch due runs of run.yml (order and caps: see
+# pyq_registry.schedule). Hourly, after intake accepts something and after each committed run.
+# It only reads the repository; queue state lives in the issues' labels and the bot's comments.
 name: scheduler
 
 on:

@@ -357,6 +357,16 @@ def test_env_manifest_dedup(tmp_path):
         assert p.stat().st_mtime_ns == t
 
 
+def test_a_csv_file_may_exceed_the_generated_sizes_of_macos(tmp_path):
+    """The lower limit for macOS is on what intake lets a submission generate; a CSV file's
+    rows are known only after the run, which must not be thrown away for them."""
+
+    def big(r):
+        r["machine"]["os"], r["sizes"][0]["size"] = "macos", 500_000
+
+    assert do_place(artifact(tmp_path, mutate=big), tmp_path / "repo").problems == []
+
+
 def failing(r):
     r["sizes"][0]["outcomes"] = ["could_not_install"]
     r["sizes"][0]["sides"]["a"]["status"] = "install_failed"
@@ -469,7 +479,7 @@ def test_a_report_cannot_leave_its_code_block():
     assert text.count("`") == 6 and text.index("@everyone") < text.rindex("```")
 
 
-# What once came out as a marker: "<!--" and "-->" removed from the middle leave another.
+# Removing the "<!--" and "-->" in the middle would leave a marker.
 NESTED = "<!<!---- {} ---->>"
 
 
@@ -516,7 +526,7 @@ def test_os_results_replace_the_block_only():
     assert "TWO" in again and "ONE" not in again and again.count(comments.RESULTS_OPEN) == 1
 
 
-# ------------------------------------------------------------------ fix round 1
+# ------------------------------------------------------------------ forged and hostile content
 
 
 def test_forged_manifest_name_is_refused(tmp_path):
@@ -563,8 +573,8 @@ def test_status_comment_survives_hostile_numbers_and_shapes():
 
 
 def test_a_committed_key_is_refused_under_any_run_id(tmp_path):
-    """Finding 2: a run that outlived the in-flight window may have been dispatched again
-    under the same key; only the first record of a key is kept, published or pending."""
+    """A run that outlived the in-flight window may have been dispatched again under the same
+    key; only the first record of a key is kept, published or pending."""
     repo = tmp_path / "repo"
     rec = record_of()
     assert do_place(artifact(tmp_path), repo).problems == []
@@ -584,8 +594,8 @@ def test_a_committed_key_is_refused_under_any_run_id(tmp_path):
 
 
 def test_base_and_rerun_failures_do_not_reproduce_each_other(tmp_path):
-    """Finding 4: the commit job gives the failure policy the run's request, so a failure of
-    the base submission and a failure of a /rerun request never count as one repeating."""
+    """The commit job gives the failure policy the run's request, so a failure of the base
+    submission and a failure of a /rerun request never count as one repeating."""
 
     def day(n, rid, trigger="new"):
         def mutate(r):
@@ -630,6 +640,6 @@ def test_side_warnings_and_their_cap():
     rec = record_of()
     rec["sizes"][0]["sides"]["a"]["warnings"] = ["UserWarning: x", "w" * 500]
     rec["sizes"][0]["sides"]["a"]["warnings_capped"] = True
-    assert schema.validate_record(rec) == []  # absent in older records, and that's fine too
+    assert schema.validate_record(rec) == []
     rec["sizes"][0]["sides"]["a"]["warnings_capped"] = "yes"
     assert any("sides.a.warnings_capped" in p for p in schema.validate_record(rec))

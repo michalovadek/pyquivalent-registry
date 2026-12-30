@@ -1,5 +1,5 @@
 """HTML for each page. Every string that came from a record or a submission goes through
-``e`` (``html.escape``); the numbers are formatted here from checked values."""
+``e`` (``html.escape``)."""
 
 from __future__ import annotations
 

@@ -214,7 +214,7 @@ def resolved(run: Run, x: str) -> list[tuple[str, str | None]]:
 
 
 def versions_text(run: Run, x: str, requested: list[str]) -> str:
-    """The language version, then the requested packages' resolved versions."""
+    """The language version, then the resolved versions of the packages in ``requested``."""
     side = run.side(x)
     lang = LANGUAGES.get(str(side.get("language")), str(side.get("language") or "?"))
     lv = side.get("language_version")

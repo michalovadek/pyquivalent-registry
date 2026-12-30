@@ -10,18 +10,18 @@
 # (workflow_dispatch) for submissions that no run processed.
 #
 # issue_comment (for /rerun) is a privileged trigger: the job runs this repository's own
-# workflow with write permissions on every new comment anyone can post. It is used the
-# documented safe way (an accepted risk):
+# workflow with write permissions on a new /rerun comment, which anyone can post. It is used
+# the documented safe way (an accepted risk):
 #   - the comment is read only from $GITHUB_EVENT_PATH by our own code, never interpolated;
 #   - nothing named by the event is checked out: always the default branch, never a pull
 #     request or other head (pull request comments are skipped altogether);
-#   - only new comments (action == created) are handled, by people, on open, unlocked
-#     submission issues (the command checks again);
+#   - only new comments (action == created) that start with /rerun reach the job; the command
+#     takes only those by people on open, unlocked, accepted submissions;
 #   - the permissions are the three this job needs, and no secret besides the job token.
 #
 # An edit counts only when the issue's author makes it on an issue that has no snapshot yet
 # (no queued, running, done or retrying label); every other edit is dropped before a runner
-# starts, so edits cannot crowd the serialised intake group (the command checks again).
+# starts (the command checks again).
 name: intake
 
 on:

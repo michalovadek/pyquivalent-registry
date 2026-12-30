@@ -31,7 +31,7 @@ MAX_PROBLEMS = 20
 MAX_ROUNDS = 100_000  # per_call_ns: one per timed round
 VALUE_COUNTS = ("compared", "on_a", "on_b", "identical")
 
-SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # no dots: <run-id>.meta.json must not collide
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 ENV_HASH = re.compile(r"sha256:([0-9a-f]{64})")
 
 
@@ -69,7 +69,8 @@ def _encodable(text: str) -> bool:
 
 
 def _walk(obj: Any, path: str, problems: list[str], depth: int = 0) -> None:
-    """Cap string and key lengths and nesting, and refuse non-finite floats (``1e999``)."""
+    """Cap string and key lengths and nesting; refuse non-finite floats (``1e999``) and text
+    that UTF-8 cannot hold."""
     if len(problems) >= MAX_PROBLEMS:
         return
     if depth > MAX_DEPTH:
@@ -146,8 +147,8 @@ def _check_times(problems: list[str], path: str, v: Any) -> None:
 
 
 def _check_agreement(problems: list[str], path: str, agreement: dict) -> None:
-    """What the badges, the search index and ``runs.json`` read: the headline's digits and
-    the numbers of values."""
+    """The headline's digits, which ``runs.json`` gives, the counts of values and the list of
+    what could not be compared."""
     head = agreement.get("headline")
     if head is not None:
         digits = head.get("digits") if isinstance(head, dict) else None

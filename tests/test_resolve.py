@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import io
 import json
-import urllib.error
-import urllib.request
 from dataclasses import replace
 
 import pytest
@@ -140,21 +137,7 @@ def test_resolved_submission_parses_and_is_pinned():
     assert replace(new, a=sub.a, b=sub.b) == sub  # nothing but the refs changed
 
 
-# ------------------------------------------------------------------ the default client
-
-
-class Resp(io.BytesIO):
-    status = 200
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-
-def http_error(code):
-    return urllib.error.HTTPError("https://x", code, "no", {}, io.BytesIO(b""))  # type: ignore[arg-type]
+# ------------------------------------------------------------------ pins a record must keep
 
 
 def test_pinned_like_requires_the_commit_a_snapshot_pins():

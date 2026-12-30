@@ -3,45 +3,26 @@
 Pure logic. ``now`` is always passed in (UTC) and nothing here touches the network or reads
 files, so the same inputs always give the same ordered result. ``state`` reads the files.
 
-**Contract with the caller and the commit job.** Markers count only in comments of our own
-bot account; the caller passes no other comments.
+**Markers** record what happened to an issue's runs. They count only in comments of our own bot
+account; the caller passes no other comments.
 
-- **Dispatch markers.** After each dispatch the caller appends ``dispatch_marker(d, run_id)``
-  as one line to the issue's single marker comment (``MARKERS``; ``with_marker`` builds its
-  body) by editing it, and posts a new comment only for an issue's first dispatch, so a
-  rotation notifies nobody. Then it sets ``pyq:running``. A line records the key, the
-  trigger, the OS, the rerun request, the UTC date the key was made for and the
-  dispatched run id, whose first 15 characters are the dispatch time (``run_time``). The
-  comment keeps the newest ``MAX_MARKER_LINES`` lines. Only the scheduler job writes it, and
-  that job is serialised, so no two writers race on it. A create retried after a 5xx can
-  still leave a second marker comment: readers take the lines of every marker comment,
-  dropping repeated run ids and ordering them by dispatch time (``posted``), and the next
-  dispatch merges the extra comment into the first one (``with_marker``).
-- **Attempt, cap, give-up and terminal markers** are separate comments with visible text, in
-  the same comment: ``ATTEMPT_MARKER`` (the reaper's requeue), ``FINALIZE_ATTEMPT_MARKER`` (a
-  failed run's requeue), ``CAP_MARKER``, ``GAVE_UP_MARKER`` and ``final_marker`` (finalize is
-  done with a run: ``in_flight`` stops counting it). They are ordered against the dispatch
-  lines by time, a comment's ``created_at`` against the dispatch time in the run id; related
-  events are minutes to hours apart, far more than GitHub's and a runner's clocks differ.
-- Attempts are the attempt markers posted since the first dispatch of the latest key not seen
-  before (a requeue re-dispatches under the same key, so it does not reset the count; the
-  next day's dispatch has a new key and does). With no dispatch marker, those after the latest
-  ``CAP_MARKER``. A retrying issue waits for the UTC day after its latest ``CAP_MARKER``.
-- A ``/rerun`` request is served when a *published* record on that OS has trigger ``rerun``
-  and that request number. The commit job writes the number into a sidecar
-  next to the record, ``records/<id[:2]>/<id>/<run-id>.meta.json``
-  (``pending/<id>/<run-id>.meta.json`` for a held-back run), as ``{"request": "<n>"}``. A
-  held-back run does not serve its request: on a later UTC day the request is dispatched
-  again, with its request (a new key), until a run of it is published. Every
-  unserved request is dispatched, oldest first, one per (submission, OS) per cycle, whatever
-  the issue's state label, except while it is running.
-- Issues that are missing from ``issues`` or are ``pyq:invalid`` get no rerun, retry or rotation.
-  ``pyq:invalid`` wins over any other state label (a maintainer stops a submission by adding
-  it), so an issue labelled both ``pyq:queued`` and ``pyq:invalid`` is invalid.
+- Before each dispatch the caller adds the line ``dispatch_marker(d, run_id)`` to the issue's
+  marker comment (``MARKERS``, ``with_marker``), then sets ``pyq:running``. It posts that comment
+  for the first dispatch and edits it for later ones, so a rotation notifies nobody. Only the
+  scheduler job, which is serialised, writes it. A create retried after a 5xx can leave a second
+  marker comment, so readers take the lines of all of them (``posted``).
+- The other markers are posted as new comments with visible text: ``ATTEMPT_MARKER`` (the
+  reaper's requeue), ``FINALIZE_ATTEMPT_MARKER`` (a failed run's requeue), ``CAP_MARKER``,
+  ``GAVE_UP_MARKER`` and ``final_marker``. They are ordered against the dispatch lines by time, a
+  comment's ``created_at`` against the dispatch time in the run id. Related events are minutes
+  to hours apart, far more than GitHub's and a runner's clocks differ.
 
-Order of dispatches: new submissions and ``/rerun`` requests, then retries (runs the failure
-policy held back, and runs the reaper gave up on), then rotation, oldest first. The total is
-capped by free runner jobs, and rotation by the daily budget.
+**Order of dispatches.** New submissions and ``/rerun`` requests, then retries (runs the failure
+policy held back, and runs capped on an earlier day), then rotation, oldest first. In one cycle
+a submission gets at most one dispatch per OS, and only its oldest unserved request there. The
+total is capped by free runner jobs, today's runner minutes and each author's runs in flight;
+rotation also has a daily budget. Issues that are running, ``pyq:invalid`` or missing from
+``issues`` get nothing.
 """
 
 from __future__ import annotations
@@ -65,7 +46,7 @@ from .state import (
 
 STATES = ("queued", "running", "done", "invalid", "retrying")
 STUCK_HOURS = 7
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 3  # runs a day
 MARKERS = "<!-- pyq-markers -->"
 MARKERS_TEXT = (
     "_Run log: the registry records each dispatch of this submission here, hidden, and edits "
@@ -133,7 +114,7 @@ def _line(key: str, trigger: str, os: str, request: str | None, date: str, run: 
 
 
 def dispatch_marker(d: Dispatch, run: str) -> str:
-    """The marker line the caller appends once ``d`` is dispatched as run ``run``."""
+    """The marker line for the dispatch of ``d`` as run ``run``."""
     return _line(d.idempotency_key, d.trigger, d.os, d.request, d.date, run)
 
 
@@ -200,9 +181,8 @@ def marker_comments(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def with_marker(body: str | None, line: str) -> str:
-    """The marker comment's body with ``line`` appended (a new body when ``body`` is None).
-    ``body`` may join the bodies of several marker comments: only dispatch lines are kept,
-    each run id once, oldest first, the newest ``MAX_MARKER_LINES`` of them."""
+    """The marker comment's body with ``line`` added (a new body when ``body`` is None). Only
+    dispatch lines are kept, each run id once, oldest first, the newest ``MAX_MARKER_LINES``."""
     lines = [p.line for p in posted([{"body": body or ""}, {"body": line}])]
     return "\n".join([MARKERS, MARKERS_TEXT, "", *lines[-MAX_MARKER_LINES:]]) + "\n"
 
@@ -360,9 +340,9 @@ def plan(
         return by_issue.get(sid, (None, None))[0]
 
     def eligible(sid: str) -> bool:
-        """The issue exists, is neither running nor invalid, and is not a run the reaper or
-        finalize gave up on today (that one waits for the next UTC day, timed from its
-        latest cap marker, so a comment cannot postpone it)."""
+        """The issue exists, is neither running nor invalid, and was neither given up for good
+        nor capped today (it waits for the next UTC day, timed from its latest cap marker, so
+        a comment cannot postpone it)."""
         st = state_of(sid)
         if st in (None, "running", "invalid"):
             return False
@@ -392,7 +372,7 @@ def plan(
                     emit(s, "rerun", os, req.request)
                     break
 
-    # 2. retries: held-back failures the next UTC day, and runs the reaper gave up on
+    # 2. retries: held-back failures and capped runs, from the next UTC day
     for sid in order:
         s = submissions[sid]
         if not eligible(sid):
@@ -527,8 +507,9 @@ def run_id(now: datetime, os: str, key: str) -> str:
 
 
 def attempts(issue: dict[str, Any]) -> int:
-    """Attempt markers posted since the first dispatch of the latest key not seen before;
-    with no dispatch marker, those after the latest cap marker. An attempt comment without a
+    """Attempt markers posted since the first dispatch of the latest key not seen before: a
+    requeue keeps its key and the count, the next day's dispatch has a new key and resets it.
+    With no dispatch marker, those after the latest cap marker. An attempt comment without a
     time counts (the count fails closed, towards the cap)."""
     comments = issue.get("comments", [])
     seen: set[str] = set()
@@ -597,22 +578,20 @@ def give_up(comments: list[dict[str, Any]], today: Any, limit: int) -> bool:
 
 
 def reap(issues_running: list[dict[str, Any]], now: datetime) -> tuple[list[str], list[str]]:
-    """Submission ids stuck as running for over ``STUCK_HOURS``: those to requeue (fewer
-    than ``MAX_ATTEMPTS`` attempts so far) and those to cap.
+    """Submission ids stuck as running for over ``STUCK_HOURS`` since their latest dispatch
+    (``_dispatched_at``): those to requeue (fewer than ``MAX_ATTEMPTS`` runs so far)
+    and those to cap.
 
-    A run is timed from the dispatch time in its latest marker line (a stray comment does not
-    delay it); the issue's ``updated_at`` stands in when there is no marker with a time. The
-    caller requeues each of the first (``pyq:queued``) with one ``ATTEMPT_MARKER`` comment,
-    which is what counts the attempts; for the second it sets ``pyq:retrying`` and posts
-    ``CAPPED_COMMENT`` and ``CAP_MARKER``, and ``plan`` dispatches them the next UTC day.
-    ``issues_running`` carry ``number``, ``updated_at`` and ``comments`` (the bot's, with
-    ``body`` and ``created_at``, oldest first).
+    The caller posts one ``ATTEMPT_MARKER`` with each requeue, which is what counts the
+    attempts. ``issues_running`` carry ``number``, ``updated_at`` and ``comments`` (the bot's,
+    with ``body`` and ``created_at``, oldest first).
     """
     limit = utc(now) - timedelta(hours=STUCK_HOURS)
     stuck = sorted(
         (i for i in issues_running if _dispatched_at(i) < limit),
         key=lambda i: _id_order(str(i["number"])),
     )
-    requeue = [str(i["number"]) for i in stuck if attempts(i) < MAX_ATTEMPTS]
-    cap = [str(i["number"]) for i in stuck if attempts(i) >= MAX_ATTEMPTS]
+    last = MAX_ATTEMPTS - 1  # the stuck run is itself one of the attempts
+    requeue = [str(i["number"]) for i in stuck if attempts(i) < last]
+    cap = [str(i["number"]) for i in stuck if attempts(i) >= last]
     return requeue, cap

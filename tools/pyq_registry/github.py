@@ -40,8 +40,8 @@ def bot_login() -> str:
 
 def is_bot(comment: dict[str, Any], login: str | None = None) -> bool:
     """Whether ``comment`` was written by our bot (``PYQ_BOT_LOGIN``, by default the job
-    token's account). Markers the workflows read back (status, dispatch, attempt, cap) count
-    only in its comments: anyone can type a marker, and any installed app can comment."""
+    token's account). The markers the workflows read back count only in its comments: anyone
+    can type a marker, and any installed app can comment."""
     user = comment.get("user") or {}
     return user.get("login") == (login or bot_login())
 
@@ -141,7 +141,8 @@ class GitHub:
         return self._paged(self._r(f"/issues/{issue}/comments"))
 
     def list_repo_comments(self, since: datetime) -> list[dict[str, Any]]:
-        """Issue comments in the repository created since ``since``, each with ``issue_number``."""
+        """The repository's issue comments created or edited since ``since``, each with
+        ``issue_number``."""
         q = urllib.parse.urlencode({"since": since.isoformat()})
         out = []
         for c in self._paged(self._r(f"/issues/comments?{q}")):

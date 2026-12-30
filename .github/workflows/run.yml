@@ -1,4 +1,5 @@
-# One comparison run, as three jobs chained with needs: (never workflow_run):
+# One comparison run, as three jobs chained with needs: (never workflow_run), and a fourth
+# that runs only when one of them failed or was cancelled:
 #
 #   runner   runs the submitted code. permissions: {}, no cache, no persisted credentials.
 #            On Linux every process of a side runs as a systemd unit of its own user
@@ -8,10 +9,10 @@
 #   compare  runs only our code on the runner's artifact. permissions: {}.
 #   commit   checks the record again, commits it with a rebase-and-retry loop, updates
 #            the issue and dispatches the site build and the scheduler.
-#   finalize when any job failed or was cancelled: requeue the run at once (or cap it, or
-#            close it if it was committed), instead of waiting hours for the reaper. Its
-#            comment names the job that did not complete and carries the run's terminal
-#            marker, so the scheduler stops counting the run as in flight.
+#   finalize requeues the run at once (or caps it, or closes the issue if the record was
+#            committed), instead of waiting hours for the reaper. Its comment names the job
+#            that did not complete and carries the run's terminal marker, so the scheduler
+#            stops counting the run as in flight.
 #
 # The scheduler counts a dispatch as in flight for the runner, compare and commit timeouts
 # plus a margin (pyq_registry.runflow.in_flight_window; a test checks it against this file).
@@ -137,7 +138,7 @@ jobs:
       - name: Install both environments (network on)
         id: install
         run: |
-          umask 0022 # raw/ and what the install writes stay writable by the runner user only
+          umask 0022 # nothing the runner writes is writable by the sides
           if [ "$RUNNER_OS" = "Linux" ]; then
             who=(--sandbox systemd)
           else
@@ -148,7 +149,6 @@ jobs:
             --out "$PYQ_OUT" --stage install "${who[@]}" > "$PYQ_LOGS/install.log" 2>&1 || status=$?
           bash tools/ci/show-log.sh "$PYQ_LOGS/install.log"
           if [ "$status" -eq 75 ]; then
-            echo install > "$PYQ_LOGS/INFRA"
             echo "::error title=Infrastructure failure::the install stage exited 75; nothing is published and finalize requeues the run at once"
           fi
           exit "$status"
@@ -174,7 +174,6 @@ jobs:
             > "$PYQ_LOGS/execute.log" 2>&1 || status=$?
           bash tools/ci/show-log.sh "$PYQ_LOGS/execute.log"
           if [ "$status" -eq 75 ]; then
-            echo execute > "$PYQ_LOGS/INFRA"
             echo "::error title=Infrastructure failure::the execute stage exited 75; nothing is published and finalize requeues the run at once"
           fi
           exit "$status"
@@ -322,7 +321,7 @@ jobs:
     permissions:
       contents: read # the records: a failure after the push is closed, not requeued
       issues: write # the state label and the attempt or cap comment
-    # Uses only the dispatch inputs (PYQ_*); it reads no artifact of this run.
+    # It reads no artifact of this run.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -494,8 +494,8 @@ def test_ascii_version_only():
 
 
 def test_checkbox_lines_parse_in_linear_time():
-    """Review probe: a checkbox line padded with blanks (an issue body allows ~65k
-    characters) used to take seconds, because the pattern backtracked over every blank."""
+    """A checkbox line padded with blanks (an issue body allows ~65k characters) must not make
+    the pattern backtrack over every blank."""
     import time
 
     from pyq_registry.issue import checked
@@ -508,7 +508,7 @@ def test_checkbox_lines_parse_in_linear_time():
 
 
 def test_a_pinned_submission_is_told_what_a_rerun_runs():
-    """A rerun takes the latest releases, not the pins: the acceptance says so."""
+    """The acceptance says that it runs once and what /rerun does."""
     from pyq_registry import comments
     from pyquivalent.submission import parse_submission
 
@@ -519,4 +519,4 @@ def test_a_pinned_submission_is_told_what_a_rerun_runs():
     )
     text = comments.accepted(sub, rotation_days=30, heading="**Accepted.**")
     assert "Both sides are pinned, so this runs once." in text
-    assert "Comment `/rerun` to run it with the latest releases." in text
+    assert "Comment `/rerun` to run it again." in text

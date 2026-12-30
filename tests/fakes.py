@@ -73,7 +73,7 @@ class FakeGitHub:
         self.clock: datetime | None = None  # when set, comments the client posts get this time
         self.truncate_comments = False
         self.truncated_issues: set[int] = set()  # list_comments raises GitHubTruncated for these
-        self.writes: list[str] = []  # every write call, so tests can assert on order/absence
+        self.writes: list[str] = []  # write calls in order (not enable_workflow)
         self._next_comment = 1
 
     # --- test helpers
@@ -85,7 +85,7 @@ class FakeGitHub:
     def add_user_comment(
         self, issue: int, login: str, body: str, created_at: datetime, *, kind: str = "User"
     ) -> dict[str, Any]:
-        """A comment written by a person (a test fixture; not counted as a client write)."""
+        """A comment by a person or a bot, put there without the client (not in ``writes``)."""
         c = {
             "id": self._next_comment,
             "body": body,

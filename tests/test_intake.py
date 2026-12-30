@@ -399,8 +399,8 @@ def test_with_rerun_is_capped():
 
 
 def test_rerun_ignored_on_an_invalid_issue(tmp_path):
-    """Finding 3: a maintainer stops a submission with pyq:invalid (and locks the issue); a
-    /rerun posted before the lock, or by someone who still can, must not queue it again."""
+    """A maintainer stops a submission with pyq:invalid (and locks the issue); a /rerun posted
+    before the lock, or by someone who still can, must not queue it again."""
     gh = accepted(tmp_path)
     gh.labels[1] = {"pyq:submission", "pyq:invalid"}
     gh.writes.clear()
@@ -414,8 +414,8 @@ def test_rerun_ignored_on_an_invalid_issue(tmp_path):
 
 
 def test_only_the_author_edit_is_checked(tmp_path):
-    """M11: an edit by someone other than the author is ignored (the workflow drops it
-    before a runner starts, and the command checks again)."""
+    """An edit by someone other than the author is ignored (the workflow drops it before a
+    runner starts, and the command checks again)."""
     text = body().replace("panel/v1", "")
     issue = make_issue(6, text=text)
     gh = setup(issue)

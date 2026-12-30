@@ -1,18 +1,14 @@
 """The commit command: validate a run record, place its files, never overwrite one.
 
-``place`` reads only ``record.json`` and ``envs/*.json`` from a runner's artifact directory
-(after size checks), validates them, and writes them into the registry layout (see
-``state``): ``records/<id[:2]>/<id>/<run-id>.json`` or, for a run the failure policy holds
-back, ``pending/<id>/<run-id>.json``, and ``envs/<hex[:2]>/<hex>.json`` for each environment
-manifest (named by the hex digits of its hash: the ``sha256:`` prefix is dropped because a
-colon is not a portable file name). Every new file is created with ``open(path, "xb")``, so
-a file that exists is never replaced. If anything is wrong, nothing is written. The job runs
-in a throwaway checkout and git settles races between jobs (a conflicting push fails).
+``place`` reads only ``record.json`` and ``envs/*.json`` from the compare job's artifact and
+writes them into the registry layout (see ``state``). The record goes under ``records/`` or, if
+the failure policy holds it back (``schedule.publish_decision``), under ``pending/``. Each
+environment manifest becomes ``envs/<hex[:2]>/<hex>.json``, after the hex digits of its hash
+alone: a colon, as in ``sha256:``, is not portable in a file name.
 
-A record whose idempotency key is already committed (a record or pending record under any
-run id) is refused: a run that outlived the scheduler's in-flight window may have been
-dispatched again under the same key, and only the first record of a key counts. The failure
-policy compares the run with earlier runs of the same request (``schedule.publish_decision``).
+A record whose idempotency key is already committed under any run id is refused: a run that
+outlived the scheduler's in-flight window may have been dispatched again under the same key,
+and only the first record of a key counts.
 """
 
 from __future__ import annotations
@@ -47,10 +43,10 @@ MAX_ENV_BYTES = 2**20
 
 @dataclass
 class PlaceResult:
-    paths: list[Path] = field(default_factory=list)  # files written, in write order
+    paths: list[Path] = field(default_factory=list)  # files written
     published: bool = False  # True when the record went to ``records/``
     problems: list[str] = field(default_factory=list)
-    comment: str = ""  # the results summary, built before anything was written
+    comment: str = ""  # the results for the issue (``status_comment``)
 
 
 def record_path(repo_root: Path, submission_id: str, run_id: str) -> Path:
@@ -100,7 +96,7 @@ def _parse(data: bytes, label: str, problems: list[str]) -> Any:
 
 
 def _write_new(path: Path, data: bytes) -> Path:
-    """Create ``path``; FileExistsError if it exists: nothing committed is ever overwritten."""
+    """Create ``path``; FileExistsError if it exists."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "xb") as f:
         f.write(data)
@@ -171,11 +167,7 @@ def place(
     raw, envs, record = _check_artifact(art, problems)
     if raw is None or problems:
         return PlaceResult(problems=problems or ["record.json could not be read"])
-    os_name = (
-        (record.get("machine") or {}).get("os") if isinstance(record.get("machine"), dict) else None
-    )
-    max_rows = cfg.max_rows_macos if os_name == "macos" else cfg.max_rows
-    problems += validate_record(record, max_rows=max_rows)
+    problems += validate_record(record, max_rows=cfg.max_rows)
     if problems:
         return PlaceResult(problems=problems)
 
@@ -202,7 +194,7 @@ def place(
     if problems:
         return PlaceResult(problems=problems)
 
-    comment = status_comment(record)  # before anything is written: it cannot fail the commit
+    comment = status_comment(record)
     # The idempotency key includes the submission id, so a twin can only be under this one.
     prior = load_history(repo, submission_id).get(submission_id, [])
     key = record["run"].get("idempotency_key")

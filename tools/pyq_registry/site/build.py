@@ -1,6 +1,6 @@
 """Build the static site from a registry checkout. Offline: reads files, writes files.
 
-``state.load_history`` says which runs are live: tombstones and pending runs are left out.
+``state.load_history`` leaves out tombstoned runs and ``_load`` leaves out pending ones.
 Submission snapshots are read as plain JSON here because the page needs their text.
 """
 
@@ -186,7 +186,7 @@ def _build(root: Path, out: Path, site_url: str, now: datetime, report: BuildRep
                 manifests[h] = _read(path, report) if path.exists() else None
         page = pages.run_page(run, sub, manifests)
         _put(out, f"r/{run.run_id}/index.html", page, report, page=True)
-        # the report on that page refers to this file
+        # that page and its report refer to this file
         _put(out, f"r/{run.run_id}/record.json", _json(run.record), report)
 
     pairs: dict[str, tuple[tuple[str, str], list[Sub]]] = {}

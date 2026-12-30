@@ -1,15 +1,14 @@
 """Command line for the workflows: ``python -m pyq_registry <command> [options]``.
 
-Each command is a thin wrapper around the package's logic. Inputs come from files and the
-environment, never from command-line strings built from issue text: the event is read from
-``GITHUB_EVENT_PATH``, dispatch inputs from ``PYQ_*`` variables (the workflow sets them with
-``env:``), and the GitHub client takes ``GITHUB_TOKEN``, ``GITHUB_REPOSITORY`` and
-``GITHUB_API_URL``. Commands that change files never write to GitHub, so a workflow can push
-the files first and only then apply (``intake``/``intake-apply``, ``commit``/``commit-apply``).
-``--help`` lists the commands.
+Inputs come from files and the environment, never from command-line strings built from issue
+text: the event is read from ``GITHUB_EVENT_PATH``, dispatch inputs from ``PYQ_*`` variables
+(the workflow sets them with ``env:``), and the GitHub client takes ``GITHUB_TOKEN``,
+``GITHUB_REPOSITORY`` and ``GITHUB_API_URL``. Commands that change files never write to GitHub,
+so a workflow can push the files first and only then apply (``intake``/``intake-apply``,
+``commit``/``commit-apply``). ``--help`` lists the commands.
 
-Exit codes: 0 done, 1 refused (a check failed), 2 usage (missing or bad inputs), 75 an
-infrastructure failure (GitHub unreachable or rate limited; retry later).
+Exit codes: 0 done, 1 refused (a check failed) or a run could not be dispatched, 2 usage
+(missing or bad inputs), 75 a GitHub request failed (retry later).
 """
 
 from __future__ import annotations
@@ -121,9 +120,9 @@ def _set_state(gh, number: int, labels: set[str], state: str) -> set[str]:
 def _settle(ctx: Ctx, n: int, labels: set[str], bots: list[dict[str, Any]]) -> bool:
     """Close the running issue ``n`` once every run of its latest dispatch has a record: done,
     or queued again if it asks for an operating system that has never run (the scheduler had
-    no free slot for it). False while a run is still out. ``labels`` and the bot's comments
-    ``bots`` are read in that order: a dispatch made in between shows in the comments if it
-    shows in the labels, so a new run in flight is never taken for done."""
+    no free slot for it). False while a run is still out. The caller reads ``labels`` before
+    the bot's comments ``bots``: a dispatch posts its marker before it sets ``pyq:running``,
+    so the comments hold the marker of every run the label stands for."""
     from . import runflow, state
 
     runs = state.load_history(ctx.repo, str(n)).get(str(n), [])
@@ -208,9 +207,9 @@ def _intake(ctx: Ctx) -> int:
 
 
 def _sweep(ctx: Ctx) -> list:
-    """Open submissions with no state label, older than ``SWEEP_MIN_AGE``: intake runs that
-    GitHub dropped (a concurrency group keeps only one pending run) or whose apply step
-    failed after the snapshot was pushed (then only the label and a missing status comment are
+    """Intake results for at most ``SWEEP_MAX`` lost submissions (``_lost``): GitHub dropped
+    their intake run (a concurrency group keeps only one pending run), or its apply step failed
+    after the snapshot was pushed (then only the label and a missing status comment are
     redone)."""
     from . import comments, intake
     from .resolve import load_snapshot
@@ -337,22 +336,17 @@ def _reap(ctx: Ctx) -> int:
 
 
 def _finalize(ctx: Ctx) -> int:
-    """The run workflow's last job, when a job failed or was cancelled. It acts only on its
-    own run, on a ``pyq:running`` issue:
+    """The run workflow's last job, when a job failed or was cancelled. It acts only on a
+    ``pyq:running`` issue:
 
-    - its key already has a record or pending record of this submission (a failure after
-      the push, or a commit refused because another run of the key was committed first):
-      close the issue if every run of the latest dispatch has one (``_settle``), else do
-      nothing;
-    - its run is not the latest dispatch on its OS (a late finalize): do nothing;
-    - otherwise requeue at once instead of waiting for the reaper, or cap. The comment says
-      which job did not complete (``needs.<job>.result``, passed in as ``PYQ_RESULT_*``) and
-      carries the run's terminal marker, so ``in_flight`` stops counting the run at once
-      and the scheduler can dispatch it again in its next cycle.
+    - the run's key already has a record or pending record (the failure came after the push,
+      or another run of the key was committed first): ``_settle`` the issue;
+    - the run is not the latest dispatch on its OS: do nothing;
+    - otherwise requeue or cap. The comment carries the run's terminal marker, so the
+      scheduler can dispatch the key again in its next cycle.
 
-    A maintainer cancelling a run by hand looks the same as a failure here (nothing in the
-    event says who cancelled), so it is requeued; to stop a submission, add ``pyq:invalid``
-    first (and lock the issue): an invalid issue is never requeued or marked done here."""
+    A run cancelled by hand looks like a failure here and is requeued. To stop a submission,
+    add ``pyq:invalid`` first (and lock the issue)."""
     from . import runflow, schedule, state
 
     d, problems = runflow.dispatch_from_env(ctx.env)
@@ -366,7 +360,7 @@ def _finalize(ctx: Ctx) -> int:
     bots = ctx.bot_comments(n)
     runs = state.load_history(ctx.repo, d.submission_id).get(d.submission_id, [])
     keys = {r.idempotency_key for r in runs}
-    if d.key in keys:  # this key was committed: the failure came after the push
+    if d.key in keys:
         if not _settle(ctx, n, labels, bots):
             _say(f"finalize: run {d.run_id} was committed; other runs are still out")
         return 0
@@ -375,7 +369,7 @@ def _finalize(ctx: Ctx) -> int:
         _say(f"finalize: run {d.run_id} is not the latest dispatch on {d.os}; nothing to do")
         return 0
     what = FINALIZE_TEXT.format(os=d.os, run=d.run_id, why=runflow.unfinished(ctx.env))
-    if schedule.attempts({"number": n, "comments": bots}) < schedule.MAX_ATTEMPTS:
+    if schedule.attempts({"number": n, "comments": bots}) + 1 < schedule.MAX_ATTEMPTS:
         final = schedule.final_marker(d.key, d.run_id, "requeued")
         _requeue(ctx, n, labels, what, [schedule.FINALIZE_ATTEMPT_MARKER, final])
     else:
@@ -386,9 +380,8 @@ def _finalize(ctx: Ctx) -> int:
 def _post_marker(ctx: Ctx, n: int, line: str, cache: dict[int, list[dict[str, Any]]]) -> None:
     """Append ``line`` to issue ``n``'s marker comment by editing it (no notification), or
     post the comment if the issue has none yet. ``cache`` holds the bot's comments by issue
-    and is kept current, so several dispatches of one issue in a cycle all land.
-    A second marker comment (a create retried after a 5xx that had in fact succeeded) is
-    left alone: readers take the lines of all of them."""
+    and is kept current, so several dispatches of one issue in a cycle all land. A second
+    marker comment is left alone (see ``schedule``)."""
     from . import schedule
 
     if n not in cache:
@@ -479,7 +472,7 @@ def _schedule(ctx: Ctx) -> int:
 def _resolve(ctx: Ctx) -> int:
     from pyquivalent.submission import SubmissionError
 
-    from . import resolve
+    from . import resolve, state
 
     sid = ctx.env.get("PYQ_SUBMISSION_ID", "")
     request = ctx.env.get("PYQ_REQUEST", "") or None
@@ -488,8 +481,10 @@ def _resolve(ctx: Ctx) -> int:
     except (ValueError, OSError, KeyError, TypeError, SubmissionError) as e:
         raise Usage(f"cannot load submission {sid[:40]!r}: {type(e).__name__}") from None
     new, entries = resolve.resolve_submission(sub, ctx.refs or ctx.gh)
-    meta = {"submission_id": sid, "request": request, "resolved_at": ctx.now.isoformat()}
-    resolve.write_outputs(Path(ctx.args.out), new, entries, meta)
+    out = Path(ctx.args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    text = state.dump_json(new.to_json())
+    (out / "submission.json").write_text(text, encoding="utf-8", newline="\n")
     _github_output(ctx.env, "content_hash", new.content_hash())
     _say(f"resolved {len(entries)} git reference(s); content hash {new.content_hash()}")
     return 0

@@ -10,11 +10,10 @@ Layout (all paths relative to the repo root):
   written by the commit job next to the record of a ``rerun`` run. The engine record has no
   field for the rerun request number, so this is where it lives. The scheduler treats a
   request as served once a *published* record with trigger ``rerun`` and that ``request``
-  exists; a held-back (pending) one does not serve it (see ``schedule``).
+  exists; a held-back (pending) one does not serve it (``schedule.served``).
 
-``BASE_TRIGGERS`` run the submission as submitted, dispatched by the scheduler without a
-request; ``rerun`` runs it for a ``/rerun`` request. Both may stand for the submission's
-current result (``CURRENT_TRIGGERS``).
+``BASE_TRIGGERS`` are the scheduler's own dispatches of a submission; ``rerun`` runs it for a
+``/rerun`` request. Rotation counts from the latest run of either (``CURRENT_TRIGGERS``).
 """
 
 from __future__ import annotations

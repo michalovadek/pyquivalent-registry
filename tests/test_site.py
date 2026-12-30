@@ -1,4 +1,4 @@
-"""The static site: built from real acceptance records plus synthetic ones with nulls."""
+"""The static site, built from the two fixture records and edited copies of them."""
 
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ def test_build_creates_pages(repo: Path, tmp_path: Path) -> None:
     assert "12th Gen Intel" in run_page and "12.4 ± 1.4 ms" in run_page
     assert "8 of 12" in run_page and "only returned by B" in run_page
     assert json.loads(text(out, f"r/{fx['run']['id']}/record.json")) == fx
-    # the submission's page opens with the report of its latest run on each system
+    # the submission's page has the report of its latest run on each system
     sub_page = text(out, f"s/{fx['submission']['id']}/index.html")
     assert "<h2>Result on Windows</h2>" in sub_page
     assert html.escape(format_summary(fx)) in sub_page
@@ -313,7 +313,6 @@ def test_rebuild_hides_a_tombstoned_run(repo: Path, tmp_path: Path) -> None:
     (repo / "tombstones" / f"{run}.json").write_text("{}", encoding="utf-8")
     build(repo, out, site_url=SITE_URL, now=NOW)
     assert not (out / "r" / run).exists()
-    assert not (out / "badges" / "numpy--r.json").exists()
     assert (out / ".pyq-site").is_file()
     assert run not in text(out, "data/runs.json")
     assert run not in "".join(p.read_text(encoding="utf-8") for p in out.rglob("*.html"))
@@ -405,13 +404,8 @@ def test_pair_uses_first_package_of_each_side_and_ignores_side_order(
 # ------------------------------------------------------------------ regressions
 
 
-def _with_trigger(rec: dict, trigger: str) -> dict:
-    rec["run"]["trigger"] = trigger
-    return rec
-
-
 def test_run_page_shows_the_integrity_note(repo: Path, tmp_path: Path) -> None:
-    """M7: the note stamp writes (why a run is shared-user) is on the run page."""
+    """The note ``stamp`` writes (why a run is shared-user) is on the run page."""
     rec = variant("fixest", sid="995", run="20261217T160000Z-999999",
                   finished="2026-12-17T16:00:00Z")  # fmt: skip
     rec["run"]["integrity"] = "shared-user"
@@ -471,7 +465,7 @@ def test_pair_follows_the_subject_and_pages_name_the_helpers(repo: Path, tmp_pat
     assert "<h3>Side B: pyfixest</h3>" in page  # its frame library (pandas) is no helper
 
 
-# ------------------------------------------------------------------ residuals
+# ------------------------------------------------------------------ package names
 
 
 def test_labels_are_package_names_not_url_fragments() -> None:

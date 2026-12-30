@@ -12,8 +12,7 @@ Forms handled (anything else is left exactly as given and installed as given):
   (each also with pak's ``name=`` prefix) become ``github::owner/repo[/subdir]@<sha>``. pak's
   own form is kept for R because the engine reads an R package's name from its ref, and a
   ``url::`` tarball ref would lose it (the name would then be inferred again from the code
-  and pak would see two refs for one package). The codeload tarball of the commit is still
-  listed in ``resolved.json``.
+  and pak would see two refs for one package).
 
 A ref that GitHub does not know is left as given and noted (the install then reports it as a
 package that could not be installed). A lookup that fails for another reason (rate limit,
@@ -31,7 +30,7 @@ from typing import Any, Protocol
 from pyquivalent.submission import Side, Submission, parse_submission
 
 from .schema import safe_id
-from .state import dump_json, read_snapshot
+from .state import read_snapshot
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _OWNER = r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))"
@@ -203,11 +202,3 @@ def load_dispatched(repo: Path, submission_id: str, request: str | None) -> Subm
         path = repo / "submissions" / f"{submission_id}.reruns" / f"{int(request)}.json"
         return parse_submission(json.loads(path.read_text(encoding="utf-8"))["submission"])
     return load_snapshot(repo, submission_id)
-
-
-def write_outputs(out: Path, sub: Submission, entries: list[dict], meta: dict[str, Any]) -> None:
-    """``submission.json`` (what the engine runs) and ``resolved.json`` (what was resolved)."""
-    out.mkdir(parents=True, exist_ok=True)
-    doc = {**meta, "content_hash": sub.content_hash(), "refs": entries}
-    (out / "submission.json").write_text(dump_json(sub.to_json()), encoding="utf-8", newline="\n")
-    (out / "resolved.json").write_text(dump_json(doc), encoding="utf-8", newline="\n")

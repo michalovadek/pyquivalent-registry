@@ -228,7 +228,7 @@ def prepare_rerun(
     event: dict[str, Any], gh, *, repo_root: Path, cfg: RegistryConfig, now: datetime
 ) -> IntakeResult:
     """Handle an ``issue_comment`` event: a ``/rerun`` on an accepted submission, which runs
-    it again with the latest releases (other versions are a new issue with them pinned and
+    it again as submitted (other versions are a new issue with them pinned and
     ``variation_of``).
 
     Only newly created comments by people count; bots, locked or closed issues are ignored,
@@ -292,7 +292,7 @@ def prepare_rerun(
     if line != "/rerun":
         return refuse(
             "invalid",
-            "Rerun not queued: `/rerun` takes nothing after it and runs the latest releases. "
+            "Rerun not queued: `/rerun` takes nothing after it and runs the submission as it is. "
             "To run other versions, open a new submission with them pinned and "
             "`variation_of` set to this issue.",
         )
@@ -310,11 +310,10 @@ def prepare_rerun(
     _write_new(d / f"{n}.json", req)  # intake runs are serialised: n is free
     running = RUNNING in have
     add, remove = ([], []) if running else plan_state(have, "queued", lift_invalid=False)
-    what = "with the latest releases"
     if running:
-        note = f"**Rerun {n} recorded** {what}. It will start after the current run finishes."
+        note = f"**Rerun {n} recorded**. It will start after the current run finishes."
     else:
-        note = f"**Rerun {n} queued** {what}."
+        note = f"**Rerun {n} queued**."
     block = comments.rerun_block([note])
     fallback = comments.with_rerun(
         comments.accepted(sub, rotation_days=cfg.rotation_period_days, heading="**Accepted.**"),

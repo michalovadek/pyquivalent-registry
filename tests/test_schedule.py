@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from fakes import fake, make_issue
 from pyq_registry import config, intake, schedule, state
@@ -11,7 +10,6 @@ from pyq_registry.state import Rerun, RunSummary, SubmissionInfo
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 CFG = config.RegistryConfig()
-FIX = Path(__file__).parent / "fixtures"
 
 
 def sub(n, *, os=("linux",), pinned=False, reruns=()):
@@ -25,7 +23,7 @@ def issue(n, state_label="done", *, updated=None, comments=(), author=""):
         "updated_at": (updated or NOW - timedelta(days=1)).isoformat(),
         "comments": [c if isinstance(c, dict) else {"body": c} for c in comments],
     }
-    out["user"] = {"login": author or f"u{n}"}  # every issue has an author (see fail-closed)
+    out["user"] = {"login": author or f"u{n}"}  # without an author: no dispatch
     return out
 
 
@@ -205,8 +203,8 @@ def test_reaper_requeues_and_caps():
     running = [
         issue(1, "running", updated=stuck),
         issue(2, "running", updated=fresh),
-        issue(3, "running", updated=stuck, comments=[marker, "hi", marker]),
-        issue(4, "running", updated=stuck, comments=[marker, marker, marker]),
+        issue(3, "running", updated=stuck, comments=[marker, "hi"]),
+        issue(4, "running", updated=stuck, comments=[marker, marker]),
     ]
     assert schedule.reap(running, NOW) == (["1", "3"], ["4"])
 
@@ -484,7 +482,7 @@ def test_capped_rerun_not_suppressed_by_earlier_run_same_day():
     assert plan([s], [earlier], [issue(1, "retrying", updated=NOW, comments=[stuck])]) == []
 
 
-# ------------------------------------------------------------------ fix round 1
+# ------------------------------------------------------------------ author caps, stuck runs
 
 
 def test_running_slots_are_capped_per_author():
@@ -509,7 +507,7 @@ def test_stuck_runs_are_timed_from_the_dispatch_marker():
     old = dmark("k1", at=NOW - timedelta(hours=8))
     fresh = dmark("k1", at=NOW - timedelta(hours=1))
     # a stray comment bumped updated_at, but the run was dispatched 8 hours ago (the time is
-    # the line's, not the marker comment's: that comment was edited a minute ago)
+    # the line's, not the marker comment's: that comment was created 3 days ago)
     bumped = issue(1, "running", updated=NOW - timedelta(minutes=5),
                    comments=[markers(old, at=NOW - timedelta(days=3))])  # fmt: skip
     assert schedule.reap([bumped], NOW) == (["1"], [])
@@ -547,7 +545,7 @@ def test_given_up_retrying_issue_is_not_dispatched_again():
     assert [d.submission_id for d in plan([sub(1)], [run(1, 40)], [again])] == ["1"]
 
 
-# ------------------------------------------------------------------ fix round 2
+# ------------------------------------------------------------------ runs in flight
 
 
 def test_a_key_in_flight_is_not_dispatched_again():
@@ -596,8 +594,8 @@ def test_in_flight_runs_come_from_recent_markers_without_a_record():
 
 
 def test_identical_submissions_on_two_issues_get_their_own_keys():
-    """Finding 1: two issues with the same content (the hash leaves out the title) are two
-    runs; one's record must not count as the other's."""
+    """Two issues with the same content (the hash leaves out the title) are two runs; one's
+    record must not count as the other's."""
     from pyq_registry import runflow
 
     h = "sha256:" + "ab" * 32
@@ -614,8 +612,8 @@ def test_identical_submissions_on_two_issues_get_their_own_keys():
 
 
 def test_a_held_back_rerun_is_retried_as_itself():
-    """Finding 4: the day after a rerun was held back, the retry runs that rerun request,
-    not the base submission."""
+    """The day after a rerun was held back, the retry runs that rerun request, not the base
+    submission."""
     rh = "sha256:" + "cd" * 32
     s = SubmissionInfo("1", "sha256:" + "ab" * 32, ("linux",), False, (Rerun("1", rh),))
     held = replace(
@@ -638,8 +636,8 @@ def test_a_held_back_rerun_is_retried_as_itself():
 
 
 def test_publish_decision_compares_runs_of_the_same_request():
-    """Finding 4: a base-content failure cannot reproduce a rerun's failure, nor the other
-    way round, nor one rerun request another's."""
+    """A failure of the base submission cannot reproduce a rerun's failure, nor the other way
+    round, nor one rerun request another's."""
     decide = schedule.publish_decision
 
     def failed(days_ago, trigger="new", request=None):
@@ -658,8 +656,8 @@ def test_publish_decision_compares_runs_of_the_same_request():
 
 
 def test_a_terminal_marker_ends_the_flight_at_once():
-    """Finding 2: finalize's terminal marker names the run; that run stops counting at once,
-    and a later dispatch of the same key counts again."""
+    """The run that finalize's terminal marker names stops counting at once. A later dispatch
+    of the same key counts again."""
     first = flight(1, "k1", 30)
     rid = schedule.posted([first])[0].run
     final = {"issue_number": 1, "body": schedule.final_marker("k1", rid, "requeued"),
@@ -674,8 +672,8 @@ def test_a_terminal_marker_ends_the_flight_at_once():
 
 
 def test_a_retrying_issue_is_timed_from_its_latest_cap_marker():
-    """T3: a comment that bumps updated_at does not postpone a run capped yesterday, and a
-    cap today keeps it waiting whatever updated_at says."""
+    """A comment that bumps updated_at does not postpone a run capped yesterday. A cap today
+    keeps it waiting whatever updated_at says."""
     s = sub(1)
     cap_yesterday = {
         "body": schedule.CAP_MARKER,
@@ -696,7 +694,7 @@ def test_a_rerun_postpones_the_rotation():
 
 
 def test_marker_comment_keeps_the_newest_lines():
-    """M5: one comment holds the dispatch lines; it is rebuilt from them and bounded."""
+    """One comment holds the dispatch lines; it is rebuilt from them and bounded."""
     body = None
     for i in range(schedule.MAX_MARKER_LINES + 5):
         body = schedule.with_marker(body, dmark(f"k{i}", at=NOW - timedelta(minutes=500 - i)))
@@ -707,12 +705,12 @@ def test_marker_comment_keeps_the_newest_lines():
     assert schedule.marker_comments([{"body": "x"}, {"body": body}]) == [{"body": body}]
 
 
-# ------------------------------------------------------------------ residuals
+# ------------------------------------------------------------------ duplicate markers, stops
 
 
 def test_a_duplicate_marker_comment_cannot_pass_for_the_latest():
     """A create retried after a 5xx can leave a second marker comment. Its stale lines must
-    not win: readers drop repeated run ids and order lines by dispatch time (probe_m5)."""
+    not win: readers drop repeated run ids and order lines by dispatch time."""
     from pyq_registry import runflow
 
     t0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
@@ -742,7 +740,7 @@ def test_a_duplicate_marker_comment_cannot_pass_for_the_latest():
 
 def test_invalid_wins_over_any_other_state_label():
     """A maintainer stops a submission by adding pyq:invalid: a queued issue that also
-    carries it is not dispatched (probe_stop2)."""
+    carries it is not dispatched."""
     both = issue(1, "queued")
     both["labels"].append({"name": "pyq:invalid"})
     assert plan([sub(1)], [], [both]) == []

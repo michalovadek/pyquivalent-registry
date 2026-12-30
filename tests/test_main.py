@@ -15,7 +15,6 @@ from pyq_registry import comments, runflow, schedule
 from pyq_registry.__main__ import main
 from pyquivalent.submission import load_submission, parse_submission
 
-REGISTRY = Path(__file__).resolve().parents[1]
 BOT = "github-actions[bot]"
 SITE = "https://o.github.io/r"
 KEY = "ab" * 32
@@ -287,8 +286,6 @@ def test_resolve_writes_the_submission_and_the_hash_output(tmp_path):
     sub = load_submission(out / "submission.json")
     snap = json.loads((repo / "submissions" / "1.json").read_text(encoding="utf-8"))
     assert sub.content_hash() == snap["content_hash"]
-    resolved = json.loads((out / "resolved.json").read_text(encoding="utf-8"))
-    assert resolved["refs"] == [] and resolved["content_hash"] == sub.content_hash()
     assert gh_out.read_text(encoding="utf-8") == f"content_hash={sub.content_hash()}\n"
 
 
@@ -309,8 +306,6 @@ def test_resolve_a_rerun_request_with_a_git_ref(tmp_path):
     got = load_submission(out / "submission.json")
     tarball = f"https://codeload.github.com/py-econometrics/pyfixest/tar.gz/{SHA}"
     assert got.b.packages == (f"pyfixest @ {tarball}",)
-    refs = json.loads((out / "resolved.json").read_text(encoding="utf-8"))["refs"]
-    assert refs[0]["sha"] == SHA and refs[0]["tarball"] == tarball
 
 
 @pytest.mark.parametrize(("sid", "req"), [("../1", ""), ("1", "x"), ("", ""), ("1", "../2")])
@@ -535,8 +530,8 @@ def test_commit_apply_waits_for_every_os_of_the_dispatch(tmp_path):
 
 
 def test_a_system_that_had_no_free_slot_still_runs(tmp_path):
-    """Seen on issue 7: it asked for two systems, one slot was free, and the first system's
-    record made the issue done, so the second never ran."""
+    """An issue asks for two systems and one slot is free: the first system's record queues the
+    issue again instead of making it done, so the second system runs too."""
     repo = tmp_path / "repo"
     asked = ("windows", "linux")
     art = stamped(tmp_path, asked=asked)
@@ -703,7 +698,7 @@ def test_finalize_requeues_a_failed_run_at_once(tmp_path):
 
 
 def test_finalize_caps_after_three_attempts(tmp_path):
-    gh = running_issue(attempts=3)
+    gh = running_issue(attempts=2)  # this failure is the third
     env = finalize_env(tmp_path, PYQ_RESULT_COMMIT="cancelled")
     assert cli(["finalize", "--repo", str(tmp_path)], gh, env) == 0
     assert gh.labels[1] == {"pyq:submission", "pyq:retrying"}
@@ -714,7 +709,7 @@ def test_finalize_caps_after_three_attempts(tmp_path):
 
 
 def test_finalize_gives_up_after_seven_capped_days(tmp_path):
-    gh = running_issue(attempts=3, capped_days=6)
+    gh = running_issue(attempts=2, capped_days=6)
     assert cli(["finalize", "--repo", str(tmp_path)], gh, finalize_env(tmp_path)) == 0
     assert gh.labels[1] == {"pyq:submission", "pyq:retrying"}
     last = gh.comments[1][-1]["body"]
@@ -728,7 +723,7 @@ def test_finalize_leaves_other_states_alone(tmp_path):
     assert gh.writes == []
 
 
-# ------------------------------------------------------------------ fix round 2
+# ------------------------------------------------------------------ late finalizes, runs in flight
 
 
 def test_finalize_after_the_push_waits_for_the_other_runs(tmp_path):
@@ -759,9 +754,9 @@ def test_a_late_finalize_from_an_earlier_dispatch_does_nothing(tmp_path):
 
 
 def test_in_flight_runs_count_whatever_the_label(tmp_path):
-    """The bypass: a Linux run fails fast and finalize requeues the issue, another issue is
-    capped, a new issue is accepted. Their runs are still in flight (recent markers, no
-    record), so the author's cap holds and no key is dispatched twice."""
+    """Issue 1 is queued again and issue 2 capped while their runs have recent dispatch markers,
+    no record and no terminal marker. Both runs count as in flight, so the author's cap holds
+    and no key is dispatched twice."""
     # different content (sizes), so its own content hash and its own key
     third = make_issue(3, text=body().replace("- [x] 100,000", "- [ ] 100,000"))
     gh = fake(make_issue(1), third)
@@ -837,8 +832,8 @@ def history_record(repo: Path, sid: str, rid: str, key: str, *, os_name="linux",
 
 
 def test_identical_issues_are_finalized_apart(tmp_path):
-    """Finding 1: two identical issues dispatched in one cycle get their own keys, so issue
-    1's record does not mark issue 2 done, and issue 2's failure is requeued, not lost."""
+    """Two identical issues dispatched in one cycle get their own keys: issue 1's record does
+    not mark issue 2 done, whose failure is requeued."""
     gh = fake(make_issue(1), make_issue(2))  # the same body: the same content hash
     repo = accept(tmp_path, gh, 1)
     accept(tmp_path, gh, 2)
@@ -859,9 +854,9 @@ def test_identical_issues_are_finalized_apart(tmp_path):
 
 
 def test_a_second_record_of_a_key_is_refused_and_finalize_closes_the_issue(tmp_path):
-    """Finding 2: a run that outlived the in-flight window was dispatched again under the
-    same key; the second record is refused whatever its run id, and the failed commit's
-    finalize marks the issue done because every key of the group is committed."""
+    """A run that outlived the in-flight window was dispatched again under the same key. The
+    second record is refused whatever its run id. The failed commit's finalize then marks the
+    issue done, because every key of the group is committed."""
     repo = tmp_path / "repo"
     art = stamped(tmp_path)
     snapshot(repo, art)
@@ -883,8 +878,8 @@ def test_a_second_record_of_a_key_is_refused_and_finalize_closes_the_issue(tmp_p
 
 
 def test_a_requeued_run_is_dispatched_again_in_the_next_cycle(tmp_path):
-    """Finding 2: finalize's terminal marker takes the run out of flight at once, so the
-    scheduler need not wait for the in-flight window to dispatch it again."""
+    """Finalize's terminal marker takes the run out of flight at once, so the scheduler need
+    not wait for the in-flight window to dispatch it again."""
     gh = fake(make_issue(1))
     repo = accept(tmp_path, gh, 1)
     gh.dispatched.clear()
@@ -904,8 +899,8 @@ def test_a_requeued_run_is_dispatched_again_in_the_next_cycle(tmp_path):
 
 
 def test_dispatches_edit_one_marker_comment(tmp_path):
-    """M5: the first dispatch posts the issue's marker comment; later ones (here a rotation)
-    edit it, so they notify nobody, and every reader finds them there."""
+    """The first dispatch posts the issue's marker comment. Later ones (here a rotation) edit
+    it, which notifies nobody. Every reader finds them there."""
     gh = fake(make_issue(1))
     repo = accept(tmp_path, gh, 1)
     gh.writes.clear()
@@ -984,7 +979,7 @@ def test_commit_apply_says_the_rerun_ran(tmp_path):
     gh = fake(make_issue(1, labels=("pyq:submission", "pyq:running")))
     status_issue(gh)
     st = gh.find_bot_comment(1, comments.MARKER)
-    queued = comments.rerun_block(["**Rerun 2 queued** with the latest releases."])
+    queued = comments.rerun_block(["**Rerun 2 queued**."])
     gh.update_comment(st["id"], comments.with_rerun(st["body"], queued))
     assert "**Rerun 2 queued**" in apply("2", published=False)  # held back: not served
     assert "**Rerun 2 queued**" in apply("1", published=True)  # an older request
@@ -992,7 +987,7 @@ def test_commit_apply_says_the_rerun_ran(tmp_path):
     assert "queued" not in body and "**Rerun 2 ran**; its results are above." in body
 
 
-# ------------------------------------------------------------------ residuals
+# ------------------------------------------------------------------ odd states and stops
 
 
 def test_a_duplicate_marker_comment_does_no_harm(tmp_path):
@@ -1031,7 +1026,7 @@ def stopped(*state):
 
 def test_a_stop_holds_against_finalize_the_reaper_and_commit_apply(tmp_path):
     """A maintainer stops a submission by adding pyq:invalid to a running issue; nothing
-    requeues it, caps it or marks it done, and the label stays (probe_stop)."""
+    requeues it, caps it or marks it done, and the label stays."""
     gh = running_issue()
     gh.labels[1] = set(stopped("pyq:running"))
     env = finalize_env(tmp_path, PYQ_RESULT_RUNNER="cancelled")

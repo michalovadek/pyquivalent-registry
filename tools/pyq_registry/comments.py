@@ -1,7 +1,7 @@
-"""Text of the bot's status comment.
+"""Text of the bot's comments.
 
-Everything that comes from a user is escaped, and raw code is never echoed: the comment names
-the resolved packages, the data, the sizes and the operating systems, nothing more.
+Text that comes from a user is escaped or put in a code block. The acceptance summary names the
+title, the packages, the data, the sizes and the operating systems, never the code.
 """
 
 from __future__ import annotations
@@ -98,10 +98,7 @@ def _summary(sub: Submission, *, rotation_days: int, heading: str) -> list[str]:
     source = d.source
     sizes = ", ".join(f"{s:,}" for s in d.sizes)
     if pa and pb:
-        when = (
-            "Both sides are pinned, so this runs once. "
-            "Comment `/rerun` to run it with the latest releases."
-        )
+        when = "Both sides are pinned, so this runs once. Comment `/rerun` to run it again."
     else:
         when = (
             f"At least one side tracks the latest release, so it is rechecked every "
@@ -123,7 +120,8 @@ def _summary(sub: Submission, *, rotation_days: int, heading: str) -> list[str]:
 
 
 def accepted(sub: Submission, *, rotation_days: int, heading: str | None = None) -> str:
-    """The whole status comment: marker, then the results block (kept verbatim afterwards)."""
+    """The whole status comment: the marker, then the acceptance summary in the results block,
+    where the first run's results replace it."""
     head = heading or "**Accepted.** Queued to run."
     lines = _summary(sub, rotation_days=rotation_days, heading=head)
     return _finish([MARKER, RESULTS_OPEN, *lines, RESULTS_CLOSE])

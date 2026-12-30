@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Install rig (https://github.com/r-lib/rig), pinned by version and SHA-256, then the
-# current R release. Runs in the runner job before anything else, as the runner user.
+# current R release. The runner job runs it as the runner user, before any submitted code.
 #
 # - The R installed here is the default R: PYQ_RSCRIPT names it for every side that wants
 #   no other version, whatever else the runner image has.
 # - PYQ_RIG_ADD=1 lets the engine's install stage add the R version a side wants (its own
-#   `r`, or for a pinned side the R release current at its as-of date) with `rig add`.
+#   `r`, or for a pinned side the R release current at its as-of date) with `rig add`. On
+#   macOS the engine adds none.
 # - rig asks for administrator rights itself: sudo on Linux and macOS; the Windows runner
 #   user is an administrator.
 #

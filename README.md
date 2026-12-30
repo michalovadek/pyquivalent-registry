@@ -15,18 +15,20 @@ such as package versions.
 
 A workflow checks the submission and saves a copy in `submissions/` without running any of
 its code. A scheduler then starts a run on each requested operating system. Each run has
-three jobs. The first runs the submitted code and holds no permissions. The second, which runs
-only the registry's own code, compares the two sides' outputs. The third checks the record,
-commits it to `records/`, posts its summary on the issue and starts a rebuild of the site. The
-summary is the one `pyquivalent run` prints.
+three jobs. The first runs the submitted code and holds no permissions. The second compares
+the two sides' outputs and runs no submitted code. The third checks the record, commits it to
+`records/`, posts its summary on the issue and starts a rebuild of the site. The summary is
+the one `pyquivalent run` prints.
 [Reading a record](https://github.com/michalovadek/pyquivalent/blob/main/docs/records.md)
-explains it.
+explains it. If one of the three jobs fails, a fourth queues the run again. A run is tried up to
+three times a day.
 
-A submission whose packages are all pinned to exact versions or commits runs once. Any other
-submission is due to run again with the newest releases once its latest run on an operating
-system is 30 days old. A `/rerun` comment on an accepted submission asks for a run sooner.
+A submission runs once if each side names its packages and pins all of them to exact versions
+or commits. Any other submission is due to run again with the newest releases once its latest
+run on an operating system is 30 days old. A `/rerun` comment on an accepted submission asks
+for a run sooner.
 
-A failure to install the packages or to fetch the code is published only if it happens again
+A failure to install the packages or to fetch the data is published only if it happens again
 on a later day. Every other result, disagreement included, is published at once.
 
 ## Labels
@@ -35,16 +37,16 @@ on a later day. Every other result, disagreement included, is published at once.
 |---|---|
 | `pyq:queued` | accepted and waiting for a run |
 | `pyq:running` | a run is under way |
-| `pyq:done` | each requested operating system has a record from the latest run |
-| `pyq:retrying` | three attempts failed today; the run is tried again the next day, up to 7 days in a row |
+| `pyq:done` | the latest runs have their records and every requested operating system has run |
+| `pyq:retrying` | three runs failed today; the submission is tried again the next day, up to 7 days in a row |
 | `pyq:invalid` | refused by the checks (the author can edit the issue to fix it) or stopped by a maintainer |
 
 ## Limits
 
 Each account can open 5 submissions and post 10 `/rerun` comments a day. Accounts younger
-than 30 days are refused. Generated data goes up to 1,000,000 rows, or 100,000 on macOS.
-Each side may spend 15 minutes starting and in calls. The job that runs the code stops after
-60 minutes. The registry's limits are in [`config.toml`](config.toml).
+than 30 days are refused. Data goes up to 1,000,000 rows. Generated data goes up to 100,000
+rows on macOS. Each side may spend 15 minutes starting and in calls. The job that runs the
+code stops after 60 minutes. The registry's limits are in [`config.toml`](config.toml).
 
 ## Security
 
@@ -52,8 +54,7 @@ The job that runs submitted code holds no permissions. No workflow uses a cache,
 is pinned to a commit and issue text never appears in a script. On Linux the submitted code
 runs as one unprivileged user per side, with its network blocked. On macOS and Windows both
 sides run as the same user. A record states which, as its integrity: `isolated-users` or
-`shared-user`.
-`tests/test_workflows.py` checks these rules in the workflow files.
+`shared-user`. `tests/test_workflows.py` checks these rules in the workflow files.
 
 ## Files
 
@@ -61,12 +62,12 @@ sides run as the same user. A record states which, as its integrity: `isolated-u
 |---|---|
 | `submissions/` | accepted submissions by issue number, with their `/rerun` requests |
 | `records/` | published run records |
-| `pending/` | failures held back until they happen again |
+| `pending/` | install and fetch failures that were held back |
 | `envs/` | the environments the sides ran in, named by their hash |
 | `tombstones/` | withdrawn runs |
 | `tools/pyq_registry/` | the code the workflows call (`python -m pyq_registry`) |
 
-Files are only ever added. A run is withdrawn by adding a tombstone, not by deleting its
+The workflows only add files. A run is withdrawn by adding a tombstone, not by deleting its
 record.
 
 ## Development

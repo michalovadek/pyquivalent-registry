@@ -1,5 +1,5 @@
-"""The workflows and install-r.sh, checked against the registry's
-security rules. The YAML is parsed with pyyaml; nothing here runs a workflow."""
+"""The workflows and the CI scripts, checked against the registry's rules. The YAML is parsed
+with pyyaml; nothing here runs a workflow."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def uses(s: dict[str, Any]) -> str:
 # ------------------------------------------------------------------ triggers
 
 
-def test_the_five_workflows_exist():
+def test_the_workflows_exist():
     assert sorted(p.name for p in WORKFLOWS.glob("*.y*ml")) == sorted(NAMES)
 
 
@@ -83,8 +83,8 @@ def test_triggers(wfs):
 
 
 def test_intake_filters_comments_and_edits_before_a_runner_starts(wfs):
-    """M11: only new /rerun comments, and the author's edits of an issue with no snapshot
-    yet, start a runner."""
+    """Only new issues, new /rerun comments and the author's edits of an issue with no snapshot
+    yet start a runner."""
     cond = " ".join(wfs["intake.yml"]["jobs"]["intake"]["if"].split())
     assert "startsWith(github.event.comment.body, '/rerun')" in cond
     assert "!github.event.issue.pull_request" in cond and "pyq:submission" in cond
@@ -280,7 +280,7 @@ def test_runner_stages_and_side_users(wfs):
         assert f"--stage {stage}" in script
         assert "who=(--sandbox systemd)" in script
         assert "who=(--sandbox none)" in script  # macOS and Windows
-        assert "75" in script and "INFRA" in script  # infrastructure failure marker
+        assert "75" in script  # an infrastructure failure is named as one
     assert f"--side-total {CFG.per_side_minutes * 60}" in step(run, "runner", "execute")["run"]
     assert "umask 0022" in step(run, "runner", "install")["run"]
     for s in run["jobs"]["runner"]["steps"]:  # nothing the runner writes is the sides'
@@ -299,7 +299,6 @@ def test_runner_tools_and_logs_are_out_of_the_sides_reach(wfs):
     for sid in ("install", "execute"):
         script = step(run, "runner", sid)["run"]
         assert f'"$PYQ_LOGS/{sid}.log"' in script and "$PYQ_ROOT/" + sid not in script
-        assert '"$PYQ_LOGS/INFRA"' in script
     assert "pyq_registry size-check" in step(run, "runner", "check")["run"]
     upload = step(run, "runner", "upload")
     assert upload["with"]["name"] == "raw"
@@ -336,7 +335,7 @@ def test_finalize_requeues_failed_or_cancelled_runs(wfs):
     for s in fin["steps"]:  # the PYQ_* inputs come from the workflow's env:
         env = dict(s.get("env") or {})
         env.pop("GITHUB_TOKEN", None)
-        assert env in ({}, results)  # M3: what happened, from needs.<job>.result
+        assert env in ({}, results)  # what happened, from needs.<job>.result
 
 
 def test_intake_prepares_pushes_then_applies(wfs):
@@ -382,7 +381,7 @@ def test_shell_scripts_are_strict(path: Path):
 
 
 def test_in_flight_window_covers_the_run_workflow(wfs):
-    """Finding 2: a dispatch counts as in flight at least as long as run.yml can take."""
+    """A dispatch counts as in flight at least as long as run.yml's job timeouts add up to."""
     jobs_ = wfs["run.yml"]["jobs"]
     total = sum(int(j["timeout-minutes"]) for j in jobs_.values())
     window = runflow.in_flight_window(CFG)

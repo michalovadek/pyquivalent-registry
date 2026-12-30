@@ -1,13 +1,11 @@
 """What the run workflow's jobs do between the engine and the registry files.
 
-``run.yml`` has three jobs: ``runner`` runs the submitted code with no permissions,
-``compare`` runs only our code on its artifact, and ``commit`` writes the record. This module
-holds the small pieces of logic those jobs need. The engine names a run by its own clock and
-records the trigger ``local``; ``stamp`` gives the record the registry's identity (issue
-number, run id, trigger, idempotency key) in the compare job, after checking what the runner
-job could have changed: that it ran on the dispatched OS, with the integrity that OS's
-sandbox gives, on exactly the submission the trusted resolve step wrote.
-``verify_for_commit`` repeats those checks in the commit job against its trusted inputs.
+The jobs are described in ``run.yml``. The engine names a run by its own clock and records the
+trigger ``local``; ``stamp`` gives the record the registry's identity (issue number, run id,
+trigger, idempotency key) in the compare job, after checking what the runner job could have
+changed: that it ran on the dispatched OS, with the integrity that OS's sandbox gives, on
+exactly the submission the trusted resolve step wrote. ``verify_for_commit`` repeats those
+checks in the commit job against its trusted inputs.
 """
 
 from __future__ import annotations
