@@ -1,0 +1,65 @@
+{
+  "author": "michalovadek",
+  "content_hash": "sha256:19c65f56aabeed34837dcbb93a2a1844b468dfb38a107ca538a2f59cdd473cbc",
+  "created_at": "2026-12-30T12:29:23.153870+00:00",
+  "id": "8",
+  "issue": 8,
+  "rerun": 1,
+  "submission": {
+    "a": {
+      "code": "function(data) aggregate(y ~ cluster, data = data, FUN = mean)",
+      "environment": null,
+      "frame": null,
+      "inferred": [],
+      "language": "r",
+      "packages": [],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "b": {
+      "code": "def run(data):\n    return data.groupby(\"cluster\", observed=True)[\"y\"].mean().reset_index()",
+      "environment": null,
+      "frame": "pandas",
+      "inferred": [],
+      "language": "python",
+      "packages": [],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "compare": {
+      "column_map": {},
+      "keys": [
+        "cluster"
+      ],
+      "order_matters": false,
+      "preset": "statistics"
+    },
+    "data": {
+      "generator": "cross_section/v1",
+      "params": {
+        "clusters": {
+          "n": 50
+        }
+      },
+      "seed": 1,
+      "sizes": [
+        1000,
+        10000
+      ]
+    },
+    "description": "",
+    "os": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "title": "Comparison: group means with R aggregate and pandas",
+    "variation_of": null
+  }
+}
