@@ -6,8 +6,7 @@ holds the small pieces of logic those jobs need. The engine names a run by its o
 records the trigger ``local``; ``stamp`` gives the record the registry's identity (issue
 number, run id, trigger, idempotency key) in the compare job, after checking what the runner
 job could have changed: that it ran on the dispatched OS, with the integrity that OS's
-sandbox gives, on exactly the submission the trusted resolve step wrote. While
-``config.sides_isolated`` is false every run is recorded as ``shared-user``.
+sandbox gives, on exactly the submission the trusted resolve step wrote.
 ``verify_for_commit`` repeats those checks in the commit job against its trusted inputs.
 """
 
@@ -34,18 +33,11 @@ OS_TEXT = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
 # --sandbox systemd); macOS and Windows runners have one user for everything, and their
 # records say so.
 INTEGRITY_BY_OS = {"linux": "isolated-users", "windows": "shared-user", "macos": "shared-user"}
-_SHARED_NOTE = (
+# run.integrity_note of a run whose integrity is shared-user
+SHARED_NOTE = (
     "single shared user: both sides, their installs and the orchestrator run as one OS user, "
     "with no network block"
 )
-INTEGRITY_NOTES = {
-    "linux": (
-        "the sides ran in systemd units of their own users; the registry records such runs "
-        "as shared-user (config.toml: sides_isolated)"
-    ),
-    "windows": _SHARED_NOTE,
-    "macos": _SHARED_NOTE,
-}
 # run.yml's job timeouts besides the runner job's (config per_job_minutes); a test checks
 # them against the workflow.
 COMPARE_MINUTES = 30
@@ -94,18 +86,6 @@ def dispatch_from_env(env: Mapping[str, str]) -> tuple[Dispatched | None, list[s
     return Dispatched(sid, rid, trigger, os_name, key, request or None), []
 
 
-def expected_integrity(os_name: str, sides_isolated: bool) -> str:
-    """The integrity a stamped record of a run on ``os_name`` carries."""
-    return INTEGRITY_BY_OS[os_name] if sides_isolated else "shared-user"
-
-
-def integrity_note(os_name: str, sides_isolated: bool) -> str | None:
-    """The ``run.integrity_note`` a stamped record of a run on ``os_name`` carries."""
-    if os_name == "linux" and sides_isolated:
-        return None
-    return INTEGRITY_NOTES[os_name]
-
-
 def in_flight_window(cfg: RegistryConfig) -> timedelta:
     """How long after its dispatch a run counts as in flight when it has neither a record
     nor a terminal marker: the runner, compare and commit job timeouts plus a margin."""
@@ -135,12 +115,11 @@ def _parts(record: Any) -> tuple[dict, dict, dict] | str:
     return "record.json lacks its submission, run or machine"
 
 
-def stamp(record: Any, d: Dispatched, content_hash: str, *, sides_isolated: bool) -> list[str]:
+def stamp(record: Any, d: Dispatched, content_hash: str) -> list[str]:
     """Give ``record`` the dispatch's identity, in place; the problems instead if the record
     is not what this dispatch should have produced (then nothing is changed). The recorded
-    integrity must be the one the OS's sandbox gives; unless ``sides_isolated``, it is then
-    lowered to ``shared-user``. The platform's ``run.integrity_note`` is added (see
-    ``integrity_note``)."""
+    integrity must be the one the OS's sandbox gives; a ``shared-user`` run gets
+    ``SHARED_NOTE`` as its ``run.integrity_note``."""
     if not _HASH.fullmatch(content_hash):
         return ["the resolved content hash is not a sha256: hash"]
     parts = _parts(record)
@@ -163,11 +142,8 @@ def stamp(record: Any, d: Dispatched, content_hash: str, *, sides_isolated: bool
     run["id"] = d.run_id
     run["trigger"] = d.trigger
     run["idempotency_key"] = d.key
-    if not sides_isolated:
-        run["integrity"] = "shared-user"
-    note = integrity_note(d.os, sides_isolated)
-    if note:
-        run["integrity_note"] = note
+    if want == "shared-user":
+        run["integrity_note"] = SHARED_NOTE
     return []
 
 
@@ -184,7 +160,6 @@ def verify_for_commit(
     *,
     content_hash: str,
     snapshot_hash: str | None,
-    sides_isolated: bool,
     now: datetime,
 ) -> list[str]:
     """The commit job's own checks of a stamped record, against its trusted inputs: the
@@ -203,7 +178,7 @@ def verify_for_commit(
         ("trigger", run.get("trigger"), d.trigger),
         ("idempotency key", run.get("idempotency_key"), d.key),
         ("operating system", machine.get("os"), d.os),
-        ("integrity", run.get("integrity"), expected_integrity(d.os, sides_isolated)),
+        ("integrity", run.get("integrity"), INTEGRITY_BY_OS[d.os]),
     ):
         if got != want:
             problems.append(f"the record's {what} is {esc(got, 70)}, not {want}")

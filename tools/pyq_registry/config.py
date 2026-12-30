@@ -39,15 +39,9 @@ class RegistryConfig:
     rotation_daily_budget: int = 30
     max_running_per_author: int = 3  # runner jobs in flight for one submitter's issues
     max_capped_days: int = 7  # capped days in a row before the registry stops retrying
-    # Whether records of Linux runs claim isolated users. The engine runs each side in
-    # systemd units of its own user (--sandbox systemd); while this is false ``stamp``
-    # records every run as ``shared-user``.
-    sides_isolated: bool = False
 
 
-def _ok(kind: str, v: object) -> bool:
-    if kind == "bool":
-        return isinstance(v, bool)
+def _ok(v: object) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 
@@ -55,14 +49,10 @@ def load(path: Path | None = None) -> RegistryConfig:
     """Load the limits; keys not in the file keep their defaults, unknown keys are an error."""
     path = default_path() if path is None else Path(path)
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    kinds = {f.name: str(f.type) for f in fields(RegistryConfig)}
-    unknown = sorted(set(raw) - set(kinds))
+    unknown = sorted(set(raw) - {f.name for f in fields(RegistryConfig)})
     if unknown:
         raise ValueError(f"{path.name}: unknown setting(s): {', '.join(unknown)}")
-    bad = [k for k, v in raw.items() if not _ok(kinds[k], v)]
+    bad = [k for k, v in raw.items() if not _ok(v)]
     if bad:
-        raise ValueError(
-            f"{path.name}: {', '.join(bad)} must be true or false (switches) or a whole number "
-            "of at least 0 (limits)"
-        )
+        raise ValueError(f"{path.name}: {', '.join(bad)} must be a whole number of at least 0")
     return RegistryConfig(**raw)

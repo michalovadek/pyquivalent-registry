@@ -11,7 +11,6 @@ from typing import Any
 
 from pyquivalent.summary import STATUS_TEXT, format_summary
 
-from ..noise import times_apart
 from ..runflow import OS_TEXT
 from .model import (
     DASH,
@@ -32,7 +31,7 @@ from .model import (
 
 THRESHOLDS = tuple(range(1, 16))
 REPORT_LINES = 50  # in each list of a run page's report
-TIMES = "median time per call ± IQR/2"
+TIMES = "median time per call ± IQR"
 
 
 def e(x: object) -> str:
@@ -590,24 +589,22 @@ def noise_page(runs: list[Run]) -> str:
     for run in runs:
         for size in run.sizes or [{}]:
             c = cells(size)
-            apart = times_apart(size.get("speed"))
-            overlap = DASH if apart is None else ("no" if apart else "yes")
             rows.append(
                 f"<tr><td>{day(run.finished)}</td><td>{_or_dash(run.cpu_model)}</td>"
-                f"<td>{e(c.size)}</td><td>{e(c.a)}</td><td>{e(c.b)}</td><td>{overlap}</td>"
+                f"<td>{e(c.size)}</td><td>{e(c.a)}</td><td>{e(c.b)}</td>"
                 f'<td><a href="../r/{e(run.run_id)}/">record</a></td></tr>'
             )
     table = (
         f"<table><thead><tr><th>date</th><th>CPU</th><th>size</th><th>A, {TIMES}</th>"
-        f"<th>B, {TIMES}</th><th>overlap</th><th></th></tr></thead>"
+        f"<th>B, {TIMES}</th><th></th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
         if rows
         else "<p>No noise runs yet.</p>"
     )
     body = (
         "<h1>A-vs-A noise check</h1><p>Every week the registry runs the same code on both "
-        "sides (numpy <code>lstsq</code>, on Linux). The two times differ only by noise, so "
-        "the ranges given by ± should overlap. These runs are not comparisons and appear on no "
+        "sides (numpy <code>lstsq</code>, on Linux). The two times differ only by noise, "
+        "which the ± should cover. These runs are not comparisons and appear on no "
         "pair, package or search page.</p>" + table
     )
     return layout("A-vs-A noise check", body, root="../")

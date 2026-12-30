@@ -524,7 +524,7 @@ def test_status_comment_is_the_engines_report():
     text = status_comment(rec)
     assert text.startswith("```text\n" + format_summary(rec) + "\n```\n")
     assert text.endswith("Full record: {site_url}/s/fb5ed7e6d8bf6285/\n")
-    assert "0.000001%" in text and "12.4 ± 0.7 ms" in text and "8 of 12" in text
+    assert "0.000001%" in text and "12.4 ± 1.4 ms" in text and "8 of 12" in text
     assert "conf_low" in text and "only returned by B" in text
 
 

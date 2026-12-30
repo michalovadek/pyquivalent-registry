@@ -210,13 +210,9 @@ def test_config_is_read_from_the_workflow_checkout(tmp_path, monkeypatch):
     assert config.load() == config.RegistryConfig()
 
 
-def test_config_switches_are_booleans(tmp_path):
-    assert config.load().sides_isolated is False
+def test_limits_are_whole_numbers(tmp_path):
     p = tmp_path / "c.toml"
-    p.write_text("sides_isolated = true\nmax_running_per_author = 1\n", encoding="utf-8")
-    cfg = config.load(p)
-    assert cfg.sides_isolated is True and cfg.max_running_per_author == 1
-    for bad in ("sides_isolated = 1\n", "max_rows = true\n", "max_capped_days = -1\n"):
+    for bad in ("max_rows = true\n", "max_capped_days = -1\n", 'max_rows = "7"\n'):
         p.write_text(bad, encoding="utf-8")
         with pytest.raises(ValueError):
             config.load(p)

@@ -51,8 +51,8 @@ Each side may spend 15 minutes starting and in calls. The job that runs the code
 The job that runs submitted code holds no permissions. No workflow uses a cache, every action
 is pinned to a commit and issue text never appears in a script. On Linux the submitted code
 runs as one unprivileged user per side, with its network blocked. On macOS and Windows both
-sides run as the same user. Every record gives the integrity `shared-user` and notes how its
-sides ran.
+sides run as the same user. A record states which, as its integrity: `isolated-users` or
+`shared-user`.
 `tests/test_workflows.py` checks these rules in the workflow files.
 
 ## Files

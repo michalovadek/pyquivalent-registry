@@ -112,7 +112,7 @@ def test_build_creates_pages(repo: Path, tmp_path: Path) -> None:
     assert "Search" in text(out, "index.html")
     run_page = text(out, f"r/{fx['run']['id']}/index.html")
     assert html.escape(format_summary(fx, lines_max=50)) in run_page
-    assert "12th Gen Intel" in run_page and "12.4 ± 0.7 ms" in run_page
+    assert "12th Gen Intel" in run_page and "12.4 ± 1.4 ms" in run_page
     assert "8 of 12" in run_page and "only returned by B" in run_page
     assert json.loads(text(out, f"r/{fx['run']['id']}/record.json")) == fx
     # the submission's page opens with the report of its latest run on each system
@@ -502,7 +502,7 @@ def test_noise_runs_stay_on_their_own_page(repo: Path, tmp_path: Path) -> None:
     put_record(repo, rec)
     out = built(repo, tmp_path)
     noise = text(out, "noise/index.html")
-    assert "<td>6.10 ± 0.10 ms</td><td>6.20 ± 0.10 ms</td><td>yes</td>" in noise
+    assert "<td>6.10 ± 0.20 ms</td><td>6.20 ± 0.20 ms</td>" in noise
     assert "2026-12-17" in noise
     assert "12th Gen Intel" in noise and "../r/20261217T042300-linux-0a0a0a/" in noise
     assert (out / "r" / "20261217T042300-linux-0a0a0a" / "index.html").is_file()

@@ -406,12 +406,6 @@ def stamp_env(tmp_path, out, **over):
     return environ(tmp_path, **values)
 
 
-def sandboxed_config(tmp_path: Path) -> Path:
-    cfg = tmp_path / "sandboxed.toml"
-    cfg.write_text("sides_isolated = true\n", encoding="utf-8")
-    return cfg
-
-
 def test_stamp_sets_the_registry_identity(tmp_path):
     out = record_dir(tmp_path, run__integrity="shared-user")
     assert cli(["stamp", "--out", str(out)], None, stamp_env(tmp_path, out)) == 0
@@ -421,23 +415,13 @@ def test_stamp_sets_the_registry_identity(tmp_path):
         RID, "new", KEY,
     )  # fmt: skip
     assert rec["run"]["integrity"] == "shared-user"
-    assert rec["run"]["integrity_note"] == runflow.INTEGRITY_NOTES["windows"]
+    assert rec["run"]["integrity_note"] == runflow.SHARED_NOTE
     assert rec["run"]["integrity_note"].startswith("single shared user")
 
 
-def test_stamp_claims_no_isolation_until_the_sides_are_isolated(tmp_path):
+def test_a_linux_record_says_its_sides_were_isolated(tmp_path):
     out = record_dir(tmp_path, run__integrity="isolated-users", machine__os="linux")
-    env = stamp_env(tmp_path, out, PYQ_OS="linux")
-    assert cli(["stamp", "--out", str(out)], None, env) == 0
-    rec = read_record(out)
-    assert rec["run"]["integrity"] == "shared-user"
-    assert rec["run"]["integrity_note"] == runflow.INTEGRITY_NOTES["linux"]
-    assert rec["run"]["integrity_note"].startswith("the sides ran in systemd units")
-
-    out = record_dir(tmp_path, "out2", run__integrity="isolated-users", machine__os="linux")
-    env = stamp_env(tmp_path, out, PYQ_OS="linux")
-    cfg = sandboxed_config(tmp_path)
-    assert cli(["stamp", "--out", str(out), "--config", str(cfg)], None, env) == 0
+    assert cli(["stamp", "--out", str(out)], None, stamp_env(tmp_path, out, PYQ_OS="linux")) == 0
     rec = read_record(out)
     assert rec["run"]["integrity"] == "isolated-users" and "integrity_note" not in rec["run"]
 
@@ -770,37 +754,22 @@ def test_finalize_leaves_other_states_and_noise_alone(tmp_path):
 # ------------------------------------------------------------------ noise
 
 
-def noise_record(repo: Path, i: int, apart: bool, when: datetime) -> None:
-    rec = json.loads((FIX / "records" / "ols" / "record.json").read_text(encoding="utf-8"))
-    rid = f"{when:%Y%m%dT%H%M%S}-linux-00000{i}"
-    rec["submission"]["id"] = "noise"
-    rec["run"].update(id=rid, trigger="noise", finished=when.isoformat(),
-                      idempotency_key=f"{i:064x}")  # fmt: skip
-    rec["machine"]["os"] = "linux"
-    b = 6.4 if apart else 6.15
-    rec["sizes"][0]["speed"]["a"]["per_call_ns"] = [6.0e6, 6.1e6, 6.2e6]  # 6.1 ± 0.1 ms
-    rec["sizes"][0]["speed"]["b"]["per_call_ns"] = [(b - 0.1) * 1e6, b * 1e6, (b + 0.1) * 1e6]
-    path = repo / "records" / "no" / "noise" / f"{rid}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rec), encoding="utf-8")
-
-
-@pytest.mark.parametrize(("bad", "opens"), [(1, False), (2, True)])
-def test_noise_report_opens_one_health_issue(tmp_path, bad, opens):
+def test_nothing_is_reported_about_the_times(tmp_path):
+    """The noise runs are listed on the site; however far apart, their times open no issue."""
     repo = tmp_path / "repo"
-    for i in range(5):
-        # i=0 is older than the window
-        noise_record(repo, i, i == 0 or i <= bad, NOW - timedelta(days=7 * (5 - i)))
+    for i in range(4):
+        when = NOW - timedelta(days=7 * (i + 1))
+        rec = json.loads((FIX / "records" / "ols" / "record.json").read_text(encoding="utf-8"))
+        rid = f"{when:%Y%m%dT%H%M%S}-linux-00000{i}"
+        rec["submission"]["id"] = "noise"
+        rec["run"].update(id=rid, trigger="noise", finished=when.isoformat())
+        rec["sizes"][0]["speed"]["b"]["per_call_ns"] = [9e9, 9e9, 9e9]  # far slower than A
+        path = repo / "records" / "no" / "noise" / f"{rid}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rec), encoding="utf-8")
     gh = fake()
     assert cli(["noise-report", "--repo", str(repo)], gh, environ(tmp_path)) == 0
-    health = [i for i in gh.issues.values() if "pyq:health" in gh.labels[i["number"]]]
-    assert len(health) == (1 if opens else 0)
-    if opens:
-        assert "In 2 of the last 4 A-vs-A noise runs" in health[0]["body"]
-    assert cli(["noise-report", "--repo", str(repo)], gh, environ(tmp_path)) == 0
-    assert len([i for i in gh.issues.values() if "pyq:health" in gh.labels[i["number"]]]) == len(
-        health
-    )
+    assert gh.writes == []
 
 
 def test_noise_report_counts_infra_retries(tmp_path):

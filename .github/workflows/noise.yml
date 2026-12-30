@@ -1,10 +1,9 @@
-# The weekly health check. It reports (one pyq:health issue, never a duplicate) when at least
-# 2 of the last 4 A-vs-A noise runs had times whose ranges (median ± IQR/2) do not overlap, or
-# when in the last 7 days the reaper requeued more than 20 runs (no report within 7 hours) or finalize
-# requeued more than 20 (a job failed or was cancelled); the two are counted apart. Then it
-# dispatches this week's noise run (noise/avsa.toml, Linux) through run.yml with trigger
-# noise, so the noise record takes the same runner, compare and commit path as every other
-# record.
+# The weekly health check. It opens one pyq:health issue (never a duplicate) when in the last
+# 7 days the reaper requeued more than 20 runs (no report within 7 hours) or finalize requeued
+# more than 20 (a job failed or was cancelled); the two are counted apart. Then it dispatches
+# this week's noise run (noise/avsa.toml, Linux) through run.yml with trigger noise, so the
+# noise record takes the same runner, compare and commit path as every other record. The site
+# lists the noise runs; nothing is reported about them.
 name: noise
 
 on:
@@ -24,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read # the noise records
+      contents: read # the noise submission and its records
       issues: write # the health issue; counting the reaper's and finalize's requeues
       actions: write # dispatch run.yml
     steps:

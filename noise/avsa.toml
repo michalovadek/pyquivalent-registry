@@ -1,6 +1,5 @@
 # The weekly noise check (noise.yml): the same code on both sides, so their times differ only
-# by noise. If the ranges given by ± do not overlap in at least 2 of the last 4 runs, a
-# pyq:health issue is opened (pyq_registry noise-report). Runs on Linux only, through run.yml.
+# by noise. The site lists the runs. Runs on Linux only, through run.yml.
 title = "Noise check: numpy lstsq against itself"
 description = "A-vs-A: identical Python sides show how noisy the times are."
 os = ["linux"]

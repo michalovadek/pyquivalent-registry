@@ -547,9 +547,7 @@ def _stamp(ctx: Ctx) -> int:
     path = Path(ctx.args.out) / "record.json"
     _, record = commit.read_record(path, problems)
     if not problems:
-        problems = runflow.stamp(
-            record, d, ctx.env.get("PYQ_CONTENT_HASH", ""), sides_isolated=ctx.cfg.sides_isolated
-        )
+        problems = runflow.stamp(record, d, ctx.env.get("PYQ_CONTENT_HASH", ""))
     if problems:
         for p in problems:
             _say(f"::error::stamp: {p}")
@@ -582,7 +580,6 @@ def _recheck(ctx: Ctx, d) -> list[str]:
         d,
         content_hash=ctx.env.get("PYQ_CONTENT_HASH", ""),
         snapshot_hash=snapshot_hash,
-        sides_isolated=ctx.cfg.sides_isolated,
         now=ctx.now,
     )
 
@@ -685,13 +682,12 @@ def _noise_report(ctx: Ctx) -> int:
 
     gh = ctx.gh
     runs = state.load_history(ctx.repo, NOISE_ID).get(NOISE_ID, [])
-    findings = noise.noise_findings(ctx.repo, runs)
     try:
         since = ctx.now - timedelta(days=noise.RETRY_DAYS)
         counts = noise.retry_counts(gh.list_repo_comments(since=since), ctx.now, ctx.bot)
     except GitHubTruncated:
         counts = None
-    findings += noise.retry_findings(counts)
+    findings = noise.retry_findings(counts)
     if findings:
         if gh.list_issues(labels=[noise.HEALTH_LABEL], state="open"):
             _say("health check: findings, and a health issue is already open")
