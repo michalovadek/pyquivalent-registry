@@ -255,6 +255,9 @@ def check_tree(root: Path, limit: int) -> tuple[int, list[str]]:
     return total, problems
 
 
+RECORD_LINK = "\n\nFull record: "
+
+
 def results_md(os_name: str, published: bool, comment: str, site_url: str) -> str:
     """The status comment section of one finished run. ``comment`` is
     ``PlaceResult.comment``, safe as it is; its ``{site_url}`` placeholder is filled in
@@ -266,6 +269,7 @@ def results_md(os_name: str, published: bool, comment: str, site_url: str) -> st
             "on a later day and published only if the same happens then.",
             "",
         ]
+        comment = comment.rpartition(RECORD_LINK)[0] or comment  # it has no page to link to
     # only the last placeholder is ours: the report before it may hold the same text
     url = site_url.rstrip("/")
     lines.append(url.join(comment.rsplit("{site_url}", 1)).strip("\n"))

@@ -118,6 +118,25 @@ def _set_state(gh, number: int, labels: set[str], state: str) -> set[str]:
     return (labels - set(remove)) | set(add)
 
 
+def _settle(ctx: Ctx, n: int, labels: set[str], bots: list[dict[str, Any]]) -> bool:
+    """Close the running issue ``n`` once every run of its latest dispatch has a record: done,
+    or queued again if it asks for an operating system that has never run (the scheduler had
+    no free slot for it). False while a run is still out. ``labels`` and the bot's comments
+    ``bots`` are read in that order: a dispatch made in between shows in the comments if it
+    shows in the labels, so a new run in flight is never taken for done."""
+    from . import runflow, state
+
+    runs = state.load_history(ctx.repo, str(n)).get(str(n), [])
+    if not runflow.all_done(bots, {r.idempotency_key for r in runs}):
+        return False
+    submission = state.load_submissions(ctx.repo).get(str(n))
+    ran = {r.os for r in runs if r.trigger in state.BASE_TRIGGERS}
+    waiting = sorted(set(submission.os) - ran) if submission is not None else []
+    _set_state(ctx.gh, n, labels, "queued" if waiting else "done")
+    _say(f"issue {n}: queued for {', '.join(waiting)}" if waiting else f"issue {n}: done")
+    return True
+
+
 def _lost(issue: dict[str, Any], labels: set[str], now: datetime) -> bool:
     """An open submission with no state label, older than ``SWEEP_MIN_AGE``: one no intake
     run processed."""
@@ -316,7 +335,8 @@ def _finalize(ctx: Ctx) -> int:
 
     - its key already has a record or pending record of this submission (a failure after
       the push, or a commit refused because another run of the key was committed first):
-      mark the issue done if every run of the latest dispatch has one, else do nothing;
+      close the issue if every run of the latest dispatch has one (``_settle``), else do
+      nothing;
     - its run is not the latest dispatch on its OS (a late finalize): do nothing;
     - otherwise requeue at once instead of waiting for the reaper, or cap. The comment says
       which job did not complete (``needs.<job>.result``, passed in as ``PYQ_RESULT_*``) and
@@ -344,10 +364,7 @@ def _finalize(ctx: Ctx) -> int:
     runs = state.load_history(ctx.repo, d.submission_id).get(d.submission_id, [])
     keys = {r.idempotency_key for r in runs}
     if d.key in keys:  # this key was committed: the failure came after the push
-        if runflow.all_done(bots, keys):
-            _set_state(gh, n, labels, "done")
-            _say(f"finalize: issue {n} done")
-        else:
+        if not _settle(ctx, n, labels, bots):
             _say(f"finalize: run {d.run_id} was committed; other runs are still out")
         return 0
     latest = schedule.latest_dispatches({"number": n, "comments": bots}).get(d.os)
@@ -608,7 +625,7 @@ def _commit(ctx: Ctx) -> int:
 
 
 def _commit_apply(ctx: Ctx) -> int:
-    from . import comments, runflow, state
+    from . import comments, runflow
     from .resolve import NOISE_ID
 
     try:
@@ -622,7 +639,7 @@ def _commit_apply(ctx: Ctx) -> int:
         if not sid.isdigit() or os_name not in runflow.OSES:
             raise Usage("the commit result names no issue")
         n, gh = int(sid), ctx.gh
-        labels = label_names(gh.get_issue(n))  # labels before comments: see below
+        labels = label_names(gh.get_issue(n))  # labels before comments: see _settle
         bots = ctx.bot_comments(n)
         md = runflow.results_md(
             os_name, bool(doc["published"]), str(doc["comment"]), runflow.site_url(ctx.env)
@@ -635,12 +652,8 @@ def _commit_apply(ctx: Ctx) -> int:
             gh.update_comment(status["id"], body)
         else:
             gh.create_comment(n, comments.with_os_results(comments.MARKER + "\n", os_name, md))
-        # Read in that order, a dispatch made in between shows in the comments if it shows in
-        # the labels, so a new run in flight is never taken for done.
-        keys = {r.idempotency_key for r in state.load_history(ctx.repo, sid).get(sid, [])}
-        if state_of_labels(labels) == "running" and runflow.all_done(bots, keys):
-            _set_state(gh, n, labels, "done")
-            _say(f"issue {n}: done")
+        if state_of_labels(labels) == "running":
+            _settle(ctx, n, labels, bots)
         # The run's slot is free: what waits for one need not wait for the scheduler's cron,
         # which GitHub often starts hours late.
         _dispatch(ctx, "scheduler.yml", {})

@@ -13,7 +13,7 @@ import pytest
 from fakes import FIX, NOW, FakeGitHub, StubRefs, body, fake, make_issue
 from pyq_registry import comments, runflow, schedule
 from pyq_registry.__main__ import main
-from pyquivalent.submission import load_submission
+from pyquivalent.submission import load_submission, parse_submission
 
 REGISTRY = Path(__file__).resolve().parents[1]
 BOT = "github-actions[bot]"
@@ -374,10 +374,14 @@ def test_size_check_artifact_through_the_api(tmp_path):
 STARTED, FINISHED = "2026-12-16T11:05:00Z", "2026-12-16T11:30:00Z"  # RID dispatched at 11:00
 
 
-def record_dir(tmp_path: Path, name: str = "out", **edits) -> Path:
+def record_dir(tmp_path: Path, name: str = "out", asked=("windows",), **edits) -> Path:
+    """A record of a submission that asks for the operating systems ``asked``."""
     out = tmp_path / name
     shutil.copytree(FIX / "records" / "ols", out)
     rec = json.loads((out / "record.json").read_text(encoding="utf-8"))
+    rec["submission"]["normalized"]["os"] = list(asked)
+    sub = parse_submission(rec["submission"]["normalized"])
+    rec["submission"]["content_hash"] = sub.content_hash()
     rec["run"].update(started=STARTED, finished=FINISHED)
     for dotted, value in edits.items():
         node = rec
@@ -465,9 +469,10 @@ def test_stamp_refuses_an_integrity_the_os_cannot_have(tmp_path):
 # ------------------------------------------------------------------ commit
 
 
-def stamped(tmp_path: Path, name="art", os_name="windows", rid=RID, key=KEY, trigger="new"):
+def stamped(tmp_path: Path, name="art", os_name="windows", rid=RID, key=KEY, trigger="new",
+            asked=("windows",)):  # fmt: skip
     integrity = "isolated-users" if os_name == "linux" else "shared-user"
-    out = record_dir(tmp_path, name, run__integrity=integrity, machine__os=os_name)
+    out = record_dir(tmp_path, name, asked, run__integrity=integrity, machine__os=os_name)
     env = stamp_env(tmp_path, out, PYQ_OS=os_name, PYQ_RUN_ID=rid, PYQ_KEY=key, PYQ_TRIGGER=trigger)
     assert cli(["stamp", "--out", str(out)], None, env) == 0
     return out
@@ -551,6 +556,43 @@ def test_commit_apply_waits_for_every_os_of_the_dispatch(tmp_path):
     assert cli(["commit-apply", *args2], gh, env2) == 0
     text = gh.find_bot_comment(1, comments.MARKER)["body"]
     assert "**Windows**" in text and "**Linux**" in text and RID in text and other_rid in text
+    assert gh.labels[1] == {"pyq:submission", "pyq:done"}
+
+
+def test_a_system_that_had_no_free_slot_still_runs(tmp_path):
+    """Seen on issue 7: it asked for two systems, one slot was free, and the first system's
+    record made the issue done, so the second never ran."""
+    repo = tmp_path / "repo"
+    asked = ("windows", "linux")
+    art = stamped(tmp_path, asked=asked)
+    snapshot(repo, art)
+    gh = fake(make_issue(1, labels=("pyq:submission", "pyq:running")))
+    status_issue(gh)
+    dispatched(gh, 1, os="windows")  # and not linux
+    args = ["--repo", str(repo), "--result", str(tmp_path / "c1.json")]
+    env = commit_env(tmp_path, art)
+    assert cli(["commit", *args, "--artifact", str(art)], gh, env) == 0
+    assert cli(["commit-apply", *args], gh, env) == 0
+    assert gh.labels[1] == {"pyq:submission", "pyq:queued"}
+    # finalize says the same if commit-apply never got to it
+    gh.labels[1] = {"pyq:submission", "pyq:running"}
+    env = finalize_env(tmp_path, PYQ_RESULT_COMMIT="failure")
+    assert cli(["finalize", "--repo", str(repo)], gh, env) == 0
+    assert gh.labels[1] == {"pyq:submission", "pyq:queued"}
+
+    gh.dispatched.clear()
+    assert cli(["schedule", "--repo", str(repo)], gh, environ(tmp_path)) == 0
+    ((_, _, run),) = gh.dispatched
+    assert (run["os"], run["trigger"]) == ("linux", "new")
+    rid = run["run_id"]
+    art2 = stamped(tmp_path, "art2", os_name="linux", rid=rid, key=run["key"], asked=asked)
+    record = read_record(art2)
+    record["run"]["finished"] = NOW.isoformat()  # it was dispatched at NOW
+    (art2 / "record.json").write_text(json.dumps(record), encoding="utf-8")
+    env2 = commit_env(tmp_path, art2, rid=rid, os_name="linux", key=run["key"])
+    args2 = ["--repo", str(repo), "--result", str(tmp_path / "c2.json")]
+    assert cli(["commit", *args2, "--artifact", str(art2)], gh, env2) == 0
+    assert cli(["commit-apply", *args2], gh, env2) == 0
     assert gh.labels[1] == {"pyq:submission", "pyq:done"}
 
 
@@ -1020,7 +1062,8 @@ def test_commit_apply_names_the_system_and_says_when_a_run_is_held_back():
     )
     # a placeholder inside the report is the report's own text
     assert md == f"**macOS**\n\n```text\n{{site_url}}\n```\n\n{SITE}/s/1/"
-    held = runflow.results_md("linux", False, "x", SITE)
+    # a run held back is on no page, so there is nothing to link to
+    held = runflow.results_md("linux", False, "x\n\nFull record: {site_url}/s/1/\n", SITE)
     assert held.startswith("**Linux**\n\nHeld back: ") and held.endswith("\n\nx")
 
 

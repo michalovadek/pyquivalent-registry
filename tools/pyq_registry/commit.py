@@ -31,7 +31,7 @@ from pyquivalent.summary import format_summary
 
 from .comments import code_block, esc
 from .config import RegistryConfig
-from .runflow import check_tree
+from .runflow import RECORD_LINK, check_tree
 from .schedule import publish_decision
 from .schema import (
     ENV_HASH,
@@ -300,4 +300,4 @@ def status_comment(record: dict[str, Any]) -> str:
         report = code_block(format_summary(record), REPORT_MAX)
     except Exception:
         return "The results could not be summarised.\n"
-    return f"{report}\n\nFull record: {{site_url}}/s/{sid}/\n"
+    return f"{report}{RECORD_LINK}{{site_url}}/s/{sid}/\n"
