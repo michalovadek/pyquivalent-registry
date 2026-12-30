@@ -307,7 +307,7 @@ def prepare_rerun(
         "content_hash": sub.content_hash(),
         "submission": sub.to_json(),
     }
-    _write_new(d / f"{n}.json", req)  # intake runs are serialised: n is free
+    _write_new(d / f"{n}.json", req)  # an issue's intake runs are serialised: n is free
     running = RUNNING in have
     add, remove = ([], []) if running else plan_state(have, "queued", lift_invalid=False)
     if running:

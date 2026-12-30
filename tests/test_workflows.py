@@ -117,8 +117,9 @@ def test_comment_events_never_check_out_a_head(wfs):
 
 
 def test_every_workflow_limits_concurrency(wfs):
-    for name, wf in wfs.items():
-        assert "concurrency" in wf, name
+    for name, wf in wfs.items():  # for the whole workflow, or for its one job
+        jobs = wf["jobs"].values()
+        assert "concurrency" in wf or all("concurrency" in j for j in jobs), name
 
 
 # ------------------------------------------------------------------ permissions
@@ -224,7 +225,13 @@ def test_no_actions_cache_anywhere(wfs):
 
 
 def test_concurrency_groups(wfs):
-    assert wfs["intake.yml"]["concurrency"] == {"group": "intake", "cancel-in-progress": False}
+    # one queue per issue, and the job's: a comment on another issue, or one that the job's
+    # filter drops, must not take the place of a waiting /rerun
+    assert "concurrency" not in wfs["intake.yml"]
+    assert wfs["intake.yml"]["jobs"]["intake"]["concurrency"] == {
+        "group": "intake-${{ github.event.issue.number || 'sweep' }}",
+        "cancel-in-progress": False,
+    }
     assert wfs["scheduler.yml"]["concurrency"] == {
         "group": "scheduler", "cancel-in-progress": False,
     }  # fmt: skip

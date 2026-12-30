@@ -4,10 +4,11 @@
 # Issue and comment text reach the commands only through the event file ($GITHUB_EVENT_PATH);
 # no ${{ }} expression appears in a run: script. Files are committed and pushed first, and
 # only then are labels and comments written (prepare -> push -> apply), so GitHub never
-# shows a state the repository does not have. Runs are serialised: the rate limits count
-# through the API and rely on it. GitHub keeps only one pending run per concurrency group,
-# so a burst can drop an intake run; the scheduler's sweep dispatches this workflow
-# (workflow_dispatch) for submissions that no run processed.
+# shows a state the repository does not have. The runs of one issue are serialised. GitHub
+# keeps one of them waiting and cancels the others: of several /rerun comments on an issue the
+# last one counts. The group is the job's, so a comment that its filter drops takes no place.
+# The scheduler's sweep dispatches this workflow (workflow_dispatch) for submissions that no
+# run processed.
 #
 # issue_comment (for /rerun) is a privileged trigger: the job runs this repository's own
 # workflow with write permissions on a new /rerun comment, which anyone can post. It is used
@@ -33,13 +34,12 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: intake
-  cancel-in-progress: false
-
 jobs:
   intake:
     name: Intake
+    concurrency:
+      group: intake-${{ github.event.issue.number || 'sweep' }}
+      cancel-in-progress: false
     # A cheap filter before a runner starts; the commands check everything again.
     if: >-
       github.event_name == 'workflow_dispatch' ||

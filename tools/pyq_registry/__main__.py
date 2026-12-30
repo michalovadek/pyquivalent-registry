@@ -207,10 +207,9 @@ def _intake(ctx: Ctx) -> int:
 
 
 def _sweep(ctx: Ctx) -> list:
-    """Intake results for at most ``SWEEP_MAX`` lost submissions (``_lost``): GitHub dropped
-    their intake run (a concurrency group keeps only one pending run), or its apply step failed
-    after the snapshot was pushed (then only the label and a missing status comment are
-    redone)."""
+    """Intake results for at most ``SWEEP_MAX`` lost submissions (``_lost``): their intake run
+    never ran, or its apply step failed after the snapshot was pushed (then only the label and
+    a missing status comment are redone)."""
     from . import comments, intake
     from .resolve import load_snapshot
 
