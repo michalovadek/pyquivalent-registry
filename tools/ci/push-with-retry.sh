@@ -13,6 +13,9 @@ set -euo pipefail
 
 branch="${1:?usage: push-with-retry.sh BRANCH}"
 : "${GITHUB_TOKEN:?GITHUB_TOKEN must be set}"
+# a rebase commits again, and git on a runner knows no identity
+export GIT_COMMITTER_NAME="github-actions[bot]"
+export GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
 
 git_auth() {
   # shellcheck disable=SC2016  # $1 and $GITHUB_TOKEN expand in the helper's shell, later

@@ -3,6 +3,7 @@ with pyyaml; nothing here runs a workflow."""
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 NAMES = ("intake.yml", "run.yml", "scheduler.yml", "site.yml")
 INSTALL_R = ROOT / "tools" / "ci" / "install-r.sh"
+PUSH = ROOT / "tools" / "ci" / "push-with-retry.sh"
+BASH = shutil.which("bash")
 SCRIPTS = sorted((ROOT / "tools").glob("**/*.sh"))
 PIN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
 PLACEHOLDER = "0" * 40
@@ -397,3 +400,35 @@ def test_in_flight_window_covers_the_run_workflow(wfs):
     assert jobs_["commit"]["timeout-minutes"] == runflow.COMMIT_MINUTES
     three = sum(int(jobs_[j]["timeout-minutes"]) for j in runflow.JOBS)
     assert window.total_seconds() / 60 == three + runflow.IN_FLIGHT_MARGIN_MINUTES
+
+
+@pytest.mark.skipif(shutil.which("git") is None or BASH is None, reason="needs git and bash")
+def test_a_push_that_lost_a_race_is_rebased_and_pushed(tmp_path):
+    """Seen live: two intake runs pushed at once, and the retry's rebase stopped because a
+    runner's git knows no identity."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_TOKEN": "x",
+            "HOME": str(tmp_path), "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true"}  # fmt: skip
+
+    ours, commit = tmp_path / "ours", ("-c", "user.name=t", "-c", "user.email=t@example.org",
+                                       "commit", "-q", "--allow-empty", "-m")  # fmt: skip
+
+    def git(*args: str) -> str:
+        cwd = ours if ours.is_dir() else tmp_path
+        done = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    git("init", "-q", "--bare", "-b", "main", "remote")
+    git("clone", "-q", "remote", "ours")
+    git(*commit, "first")
+    git(*commit, "their record")
+    git("push", "-q", "origin", "HEAD:refs/heads/main")
+    git("reset", "-q", "--hard", "HEAD~1")  # as if someone else had pushed it
+    git(*commit, "our record")
+    done = subprocess.run([BASH, PUSH.as_posix(), "main"], cwd=ours, env=env,
+                          capture_output=True, text=True, timeout=60)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    log = git("log", "--format=%s", "--reverse", "origin/main")
+    assert log.splitlines() == ["first", "their record", "our record"]
