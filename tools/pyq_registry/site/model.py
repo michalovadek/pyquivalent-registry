@@ -2,13 +2,6 @@
 
 Nothing here produces HTML. Record fields are untrusted text and numbers: the helpers return
 plain values (or None) and the page code escapes whatever it prints.
-
-Only *current* runs stand for a submission's result (``Sub.latest``, and everything built
-from it: badges, search digits, "Last checked", the pair table, the latest runs and the
-package pages): runs of the submission as submitted (``state.CURRENT_TRIGGERS``: new,
-rotation, retry and a plain ``/rerun``; and ``local``, a record placed by hand from
-``pyquivalent run``, which the registry never commits). The ``noise`` check is the weekly
-A-vs-A run, never current.
 """
 
 from __future__ import annotations
@@ -22,13 +15,8 @@ from datetime import datetime
 from typing import Any
 
 from pyquivalent import summary
-from pyquivalent.submission import ref_pinned
 
-from ..state import CURRENT_TRIGGERS as _REGISTRY_CURRENT
-
-CURRENT_TRIGGERS = (*_REGISTRY_CURRENT, "local")
 LANGUAGES = {"r": "R", "python": "Python"}
-DEFAULT_THRESHOLD = 8
 DASH = "—"
 _SLUG_BAD = re.compile(r"[^A-Za-z0-9._-]+")
 _FUNC_R = re.compile(r"\b[A-Za-z][\w.]*::([A-Za-z.][\w.]*)\s*\(")
@@ -46,11 +34,6 @@ class Run:
     @property
     def trigger(self) -> str | None:
         return text_of(self.record.get("run"), "trigger")
-
-    @property
-    def current(self) -> bool:
-        """Whether this run may stand for the submission's current result."""
-        return self.trigger in CURRENT_TRIGGERS
 
     @property
     def integrity_note(self) -> str | None:
@@ -89,17 +72,6 @@ class Sub:
     variation_of: str | None = None
     runs: list[Run] = field(default_factory=list)  # oldest first, published, not tombstoned
 
-    @property
-    def current(self) -> list[Run]:
-        """The runs that may stand for the current result, oldest first."""
-        return [r for r in self.runs if r.current]
-
-    @property
-    def latest(self) -> Run | None:
-        """The newest current run: never a noise run."""
-        cur = self.current
-        return cur[-1] if cur else None
-
     def side(self, x: str) -> dict[str, Any]:
         return self.a if x == "a" else self.b
 
@@ -116,20 +88,8 @@ class Sub:
         return (a, b) if (a.lower(), a) <= (b.lower(), b) else (b, a)
 
     def package_names(self) -> list[str]:
-        """Requested and inferred packages of both sides, then those the current runs
-        resolved."""
-        seen: dict[str, None] = {}
-        for x in ("a", "b"):
-            s = self.side(x)
-            for n in side_packages(s):
-                seen.setdefault(n)
-        for run in self.current:
-            for x in ("a", "b"):
-                wanted = {norm(n) for n in side_packages(self.side(x))}
-                for name, _v in resolved(run, x):
-                    if norm(name) in wanted:
-                        seen.setdefault(name)
-        return list(seen)
+        """The requested and inferred packages of both sides."""
+        return list(dict.fromkeys([*side_packages(self.a), *side_packages(self.b)]))
 
 
 def as_dict(x: object) -> dict[str, Any]:
@@ -253,66 +213,15 @@ def resolved(run: Run, x: str) -> list[tuple[str, str | None]]:
     return out
 
 
-def versions(run: Run, x: str, requested: list[str]) -> list[tuple[str, str | None]]:
-    """Language version first, then the requested packages' resolved versions."""
+def versions_text(run: Run, x: str, requested: list[str]) -> str:
+    """The language version, then the requested packages' resolved versions."""
     side = run.side(x)
     lang = LANGUAGES.get(str(side.get("language")), str(side.get("language") or "?"))
     lv = side.get("language_version")
-    out: list[tuple[str, str | None]] = [(lang, lv if isinstance(lv, str) else None)]
     wanted = {norm(n) for n in requested}
-    out += [(n, v) for n, v in resolved(run, x) if norm(n) in wanted]
-    return out
-
-
-def versions_text(vs: list[tuple[str, str | None]]) -> str:
-    return ", ".join(f"{n} {v}" if v else n for n, v in vs)
-
-
-_PRE = re.compile(r"\d(?:a|b|c|rc|dev|alpha|beta|pre)\d*(?:\b|$)", re.I)
-_BASE = re.compile(r"\d+(?:[.\-]\d+)*")
-
-
-def version_key(v: str | None) -> tuple[tuple[int, ...], int] | None:
-    """Comparable key: the numeric release, then 0 for a pre-release (``1.0rc1``) and 1 for the
-    release itself, so a pre-release sorts below the release it precedes. None for what is
-    no version, such as a text too long for one."""
-    base = _BASE.match((v or "").lstrip("vV"))
-    if base is None or len(base.group(0)) > 100:
-        return None
-    nums = tuple(int(n) for n in re.findall(r"\d+", base.group(0)))
-    return nums, 0 if _PRE.search(v or "") else 1
-
-
-def pinned_names(side: dict[str, Any]) -> set[str]:
-    """Normalised names of requested packages pinned to one version (never called stale)."""
-    lang = str(side.get("language") or "")
-    refs = side.get("packages")
-    return {
-        norm(pkg_name(r))
-        for r in (refs if isinstance(refs, list) else [])
-        if isinstance(r, str) and ref_pinned(r, lang)
-    }
-
-
-def headline(size: dict[str, Any]) -> dict[str, Any] | None:
-    agr = size.get("agreement")
-    h = agr.get("headline") if isinstance(agr, dict) else None
-    return h if isinstance(h, dict) else None
-
-
-def digits_of(x: object) -> float | None:
-    """Digits of agreement as a record has them: a number, or "-inf" (JSON has no infinity)."""
-    return -math.inf if x == "-inf" else finite(x)
-
-
-def size_digits(size: dict[str, Any]) -> float | None:
-    h = headline(size)
-    return digits_of(h.get("digits")) if h else None
-
-
-def one_decimal(x: float) -> str:
-    """``x`` to one decimal; a hair below 0 reads "0.0", not "-0.0"."""
-    return "-Inf" if x == -math.inf else f"{round(x, 1) + 0.0:.1f}"
+    found = [(lang, lv if isinstance(lv, str) else None)]
+    found += [(n, v) for n, v in resolved(run, x) if norm(n) in wanted]
+    return ", ".join(f"{n} {v}" if v else n for n, v in found)
 
 
 @dataclass(frozen=True)
@@ -321,7 +230,7 @@ class Cells:
 
     size: str = DASH
     difference: str = DASH
-    a: str = DASH  # median time per call ± half the interquartile range
+    a: str = DASH  # median time per call ± the interquartile range
     b: str = DASH
     compared: str = DASH
     marked: bool = False  # something could not be compared, a side failed or inputs differed

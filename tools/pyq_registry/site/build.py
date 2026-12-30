@@ -1,19 +1,12 @@
 """Build the static site from a registry checkout. Offline: reads files, writes files.
 
-Reuses ``state.load_history`` (which runs are live: tombstones and pending runs are left out)
-and ``commit`` for the record and manifest paths. Submission snapshots are read as plain JSON
-here because the page needs their text; the snapshot's pinned state is not needed.
-
-Only current runs (``model.Run.current``) feed the badges, the search index, "Last checked",
-the pair pages, the package pages and the latest runs. The weekly noise runs (submission
-``noise``) get their own page, ``noise/index.html``, and run pages, and stay
-out of everything else. ``data/runs.json`` lists every run with its trigger.
+``state.load_history`` says which runs are live: tombstones and pending runs are left out.
+Submission snapshots are read as plain JSON here because the page needs their text.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import warnings
 from dataclasses import dataclass, field
@@ -24,29 +17,11 @@ from typing import Any
 from pyquivalent.summary import quartiles
 
 from ..commit import env_path, record_path
-from ..resolve import NOISE_ID
 from ..schema import ENV_HASH, VALUE_COUNTS, safe_id
 from ..state import load_history
 from . import pages
-from .model import (
-    DEFAULT_THRESHOLD,
-    Run,
-    Sub,
-    as_dict,
-    cells,
-    count,
-    day,
-    function_names,
-    norm,
-    pinned_names,
-    resolved,
-    side_packages,
-    size_digits,
-    slug,
-    version_key,
-)
+from .model import Run, Sub, as_dict, cells, count, day, finite, function_names, side_packages
 
-Key = tuple[tuple[int, ...], int]  # see model.version_key
 MARKER = ".pyq-site"
 STATIC = Path(__file__).parent / "static"
 LATEST_RUNS = 50
@@ -94,8 +69,7 @@ def _load(root: Path, report: BuildReport) -> dict[str, Sub]:
             rec = _read(record_path(root, sid, s.run_id), report)
             if isinstance(rec, dict):
                 runs.append(Run(sid, s.run_id, s.finished, rec, s.request))
-        # without a snapshot, describe the submission by its latest current run if any
-        ref = next((r for r in reversed(runs) if r.current), runs[-1] if runs else None)
+        ref = runs[-1] if runs else None  # describes a submission without a snapshot
         meta: dict[str, Any] = snapshots.get(sid) or {}
         if not meta and ref is not None:
             norm_sub = (ref.record.get("submission") or {}).get("normalized")
@@ -115,45 +89,6 @@ def _load(root: Path, report: BuildReport) -> dict[str, Sub]:
     return subs
 
 
-def _newest(subs: dict[str, Sub]) -> dict[tuple[str, str], tuple[Key, str]]:
-    """Newest version of each package any record in this repo shows, by (language, name)."""
-    best: dict[tuple[str, str], tuple[Key, str]] = {}
-    for sub in subs.values():
-        for run in sub.runs:
-            for x in ("a", "b"):
-                lang = _str(run.side(x).get("language"))
-                for name, v in resolved(run, x):
-                    k = version_key(v)
-                    if k is not None and v is not None:
-                        cur = best.get((lang, norm(name)))
-                        if cur is None or k > cur[0]:
-                            best[(lang, norm(name))] = (k, v)
-    return best
-
-
-def _stale(subs: dict[str, Sub]) -> dict[tuple[str, str], dict[str, list[str]]]:
-    """For each submission's latest run: requested packages for which another record in this
-    repo shows a newer version. No network: only what the registry already holds."""
-    newest = _newest(subs)
-    out: dict[tuple[str, str], dict[str, list[str]]] = {}
-    for sub in subs.values():
-        run = sub.latest
-        if run is None:
-            continue
-        notes: dict[str, list[str]] = {"a": [], "b": []}
-        for x in ("a", "b"):
-            lang = _str(run.side(x).get("language"))
-            pinned = pinned_names(sub.side(x))
-            wanted = {norm(n) for n in side_packages(sub.side(x))} - pinned
-            for name, v in resolved(run, x):
-                k, top = version_key(v), newest.get((lang, norm(name)))
-                if norm(name) in wanted and k is not None and top is not None and top[0] > k:
-                    notes[x].append(f"{name} {top[1]}")
-        if notes["a"] or notes["b"]:
-            out[(sub.id, run.run_id)] = notes
-    return out
-
-
 def _put(out: Path, rel: str, text: str, report: BuildReport, *, page: bool = False) -> None:
     path = out / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,11 +104,11 @@ def _json(obj: Any) -> str:
 def _size_summary(size: dict[str, Any]) -> dict[str, Any]:
     shown = cells(size)
     values = as_dict(as_dict(size.get("agreement")).get("values"))
-    digits = size_digits(size)
+    digits = as_dict(as_dict(size.get("agreement")).get("headline")).get("digits")
     return {
         "size": count(size.get("size")),
         "differ_by_at_most": shown.difference,
-        "digits": "-inf" if digits == -math.inf else digits,
+        "digits": digits if digits == "-inf" else finite(digits),
         **{k: count(values.get(k)) for k in VALUE_COUNTS},
         "not_comparable": shown.marked,
         "per_call_ns": {x: quartiles(size.get("speed"), x) for x in ("a", "b")},
@@ -191,7 +126,6 @@ def _run_summary(sub: Sub, run: Run) -> dict[str, Any]:
         "packages": {x: side_packages(sub.side(x)) for x in ("a", "b")},
         "finished": run.finished.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "trigger": r.get("trigger") if isinstance(r.get("trigger"), str) else None,
-        "current": run.current,
         "request": run.request,
         "os": run.machine.get("os"),
         "cpu_model": run.cpu_model,
@@ -199,39 +133,6 @@ def _run_summary(sub: Sub, run: Run) -> dict[str, Any]:
         "integrity_note": run.integrity_note,
         "sizes": [_size_summary(s) for s in run.sizes],
         "url": f"r/{run.run_id}/",
-    }
-
-
-def _badge(names: tuple[str, str], subs: list[Sub]) -> dict[str, Any]:
-    """Counts over every size of the latest current run of each submission in the pair."""
-    ok = total = gaps = have = 0
-    latest = None
-    n_subs = 0
-    for sub in subs:
-        run = sub.latest
-        if run is None:
-            continue
-        n_subs += 1
-        latest = run.finished if latest is None else max(latest, run.finished)
-        for size in run.sizes:
-            total += 1
-            d = size_digits(size)
-            have += d is not None
-            ok += d is not None and d >= DEFAULT_THRESHOLD
-            gaps += d is not None and cells(size).marked
-    without = total - have
-    parts = [f"{ok}/{total} sizes ≥ {DEFAULT_THRESHOLD} digits"]
-    if without:
-        parts.append(f"{without} without digits")
-    if gaps:
-        parts.append(f"{gaps} with values not comparable")
-    parts.append(f"across {n_subs} submission{'' if n_subs == 1 else 's'}")
-    parts.append(day(latest) if latest else "no runs")
-    return {
-        "schemaVersion": 1,
-        "label": f"{names[0]} ↔ {names[1]}",
-        "message": " · ".join(parts),
-        "color": "informational",
     }
 
 
@@ -267,123 +168,51 @@ def build(repo_root: Path, out: Path, *, site_url: str, now: datetime) -> BuildR
 
 
 def _build(root: Path, out: Path, site_url: str, now: datetime, report: BuildReport) -> None:
-    loaded = _load(root, report)
-    noise = loaded.pop(NOISE_ID, None)
-    noise_runs = noise.runs if noise is not None else []
-    subs = {k: v for k, v in loaded.items() if v.runs}
-    stale = _stale(subs)
-    live = list(subs.values())
-
+    subs = {k: v for k, v in _load(root, report).items() if v.runs}
     _put(out, MARKER, "pyq_registry site build\n", report)
-    for f in STATIC.iterdir():
-        if f.is_file():
-            (out / "static").mkdir(exist_ok=True)
-            shutil.copyfile(f, out / "static" / f.name)
+    shutil.copytree(STATIC, out / "static")
     _put(out, ".nojekyll", "", report)
 
-    # runs and the flat download: every run, each with its trigger
-    every = [(s, r) for s in live for r in s.runs]
-    if noise is not None:
-        every += [(noise, r) for r in noise_runs]
+    # runs and the flat download
+    every = [(s, r) for s in subs.values() for r in s.runs]
     entries = sorted(every, key=lambda t: (t[1].finished, t[1].run_id), reverse=True)
     _put(out, "data/runs.json", _json([_run_summary(s, r) for s, r in entries]), report)
     for sub, run in entries:
         manifests: dict[str, dict[str, Any] | None] = {}
-        envs = run.record.get("envs")
-        for h in (envs or {}).values() if isinstance(envs, dict) else []:
+        for h in as_dict(run.record.get("envs")).values():
             m = ENV_HASH.fullmatch(h) if isinstance(h, str) else None
             if m:
                 path = env_path(root, m.group(1))
                 manifests[h] = _read(path, report) if path.exists() else None
-        home = ("../../noise/", "A-vs-A noise check") if sub is noise else None
-        _put(
-            out,
-            f"r/{run.run_id}/index.html",
-            pages.run_page(run, sub, manifests, home=home),
-            report,
-            page=True,
-        )
+        page = pages.run_page(run, sub, manifests)
+        _put(out, f"r/{run.run_id}/index.html", page, report, page=True)
         # the report on that page refers to this file
         _put(out, f"r/{run.run_id}/record.json", _json(run.record), report)
-    _put(out, "noise/index.html", pages.noise_page(list(reversed(noise_runs))), report, page=True)
 
-    # pairs and badges: submissions with a current run (only these pairs get a page)
     pairs: dict[str, tuple[tuple[str, str], list[Sub]]] = {}
-    for sub in live:
-        if sub.current:
-            pairs.setdefault(pages.pair_slug(sub), (sub.pair, []))[1].append(sub)
-    built = set(pairs)
-
-    # submissions
-    for sub in subs.values():
-        parent = subs.get(sub.variation_of) if sub.variation_of else None
-        variations = [v for v in subs.values() if v.variation_of == sub.id]
-        _put(
-            out, f"s/{sub.id}/index.html",
-            pages.submission_page(sub, variations, parent, stale, built), report, page=True,
-        )  # fmt: skip
-
-    for key, (names, members) in sorted(pairs.items()):  # the pair pages and badges
-        _put(
-            out,
-            f"pairs/{key}/index.html",
-            pages.pair_page(names, members, stale),
-            report,
-            page=True,
-        )
-        _put(out, f"badges/{key}.json", _json(_badge(names, members)), report)
-
-    # packages: the versions current runs resolved
-    by_pkg: dict[str, tuple[str, list[Sub]]] = {}
-    for sub in subs.values():
-        for name in sub.package_names():
-            by_pkg.setdefault(norm(name), (name, []))[1].append(sub)
-    for _key, (name, members) in sorted(by_pkg.items()):
-        first: dict[str, tuple[datetime, str]] = {}
-        for sub in members:
-            for run in sub.current:
-                for x in ("a", "b"):
-                    for n, v in resolved(run, x):
-                        if norm(n) == norm(name) and v:
-                            cur = first.get(v)
-                            if cur is None or run.finished < cur[0]:
-                                first[v] = (run.finished, _str(run.side(x).get("language")))
-        seen = [
-            (v, day(t), lang)
-            for v, (t, lang) in sorted(first.items(), key=lambda kv: kv[1][0], reverse=True)
-        ]
-        newest = max(first, key=lambda v: version_key(v) or (), default=None)
-        _put(
-            out, f"packages/{slug(name)}/index.html",
-            pages.package_page(name, members, seen, newest if len(first) > 1 else None, built),
-            report, page=True,
-        )  # fmt: skip
-
-    # search index: the largest differences and the date of each submission's latest current run
     index = []
     for sub in subs.values():
-        run = sub.latest
-        funcs = sorted(
-            {f for x in ("a", "b") for f in function_names(_str(sub.side(x).get("code")))}
-        )
+        pairs.setdefault(pages.pair_slug(sub), (sub.pair, []))[1].append(sub)
+        parent = subs.get(sub.variation_of) if sub.variation_of else None
+        variations = [v for v in subs.values() if v.variation_of == sub.id]
+        page = pages.submission_page(sub, variations, parent)
+        _put(out, f"s/{sub.id}/index.html", page, report, page=True)
+        run = sub.runs[-1]
         index.append(
             {
                 "title": sub.title,
                 "packages": sub.package_names(),
-                "functions": funcs,
+                "functions": sorted(
+                    {f for x in ("a", "b") for f in function_names(_str(sub.side(x).get("code")))}
+                ),
                 "url": f"s/{sub.id}/",
-                "latest": [cells(s).line for s in run.sizes] if run else [],
-                "latest_date": day(run.finished) if run else None,
+                "latest": [cells(s).line for s in run.sizes],
+                "latest_date": day(run.finished),
             }
         )
+    for key, (names, members) in pairs.items():
+        _put(out, f"pairs/{key}/index.html", pages.pair_page(names, members), report, page=True)
     _put(out, "search-index.json", _json(index), report)
-
-    latest = [(s, r) for s, r in entries if s is not noise and r.current]
-    _put(
-        out,
-        "index.html",
-        pages.index_page(latest[:LATEST_RUNS], built=day(now), pairs=built),
-        report,
-        page=True,
-    )
+    _put(out, "index.html", pages.index_page(entries[:LATEST_RUNS], built=day(now)), report,
+         page=True)  # fmt: skip
     _put(out, "howto/index.html", pages.howto_page(site_url), report, page=True)

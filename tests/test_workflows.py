@@ -1,4 +1,4 @@
-"""The workflows, install-r.sh and the noise submission, checked against the registry's
+"""The workflows and install-r.sh, checked against the registry's
 security rules. The YAML is parsed with pyyaml; nothing here runs a workflow."""
 
 from __future__ import annotations
@@ -12,11 +12,10 @@ from typing import Any
 import pytest
 import yaml
 from pyq_registry import config, runflow
-from pyquivalent.submission import load_submission
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-NAMES = ("intake.yml", "noise.yml", "run.yml", "scheduler.yml", "site.yml")
+NAMES = ("intake.yml", "run.yml", "scheduler.yml", "site.yml")
 INSTALL_R = ROOT / "tools" / "ci" / "install-r.sh"
 SCRIPTS = sorted((ROOT / "tools").glob("**/*.sh"))
 PIN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
@@ -146,7 +145,6 @@ def test_job_permissions(wfs):
         ("run.yml", "finalize"): {"contents": "read", "issues": "write"},
         ("site.yml", "build"): {"contents": "read"},
         ("site.yml", "deploy"): {"pages": "write", "id-token": "write"},
-        ("noise.yml", "noise"): {"contents": "read", "issues": "write", "actions": "write"},
     }
     got = {(name, job_id): job["permissions"] for name, job_id, job in jobs(wfs)}
     assert got == want
@@ -281,7 +279,7 @@ def test_runner_stages_and_side_users(wfs):
         script = step(run, "runner", sid)["run"]
         assert f"--stage {stage}" in script
         assert "who=(--sandbox systemd)" in script
-        assert "--integrity shared-user" in script  # macOS and Windows
+        assert "who=(--sandbox none)" in script  # macOS and Windows
         assert "75" in script and "INFRA" in script  # infrastructure failure marker
     assert f"--side-total {CFG.per_side_minutes * 60}" in step(run, "runner", "execute")["run"]
     assert "umask 0022" in step(run, "runner", "install")["run"]
@@ -378,14 +376,6 @@ def test_shell_scripts_are_strict(path: Path):
     if shellcheck:
         res = subprocess.run([shellcheck, str(path)], capture_output=True, text=True, check=False)
         assert res.returncode == 0, res.stdout
-
-
-def test_noise_submission_is_a_vs_a():
-    sub = load_submission(ROOT / "noise" / "avsa.toml")
-    assert sub.a == sub.b and sub.a.language == "python"
-    assert "lstsq" in sub.a.code
-    assert sub.data.source == "cross_section/v1" and sub.data.sizes == (100_000,)
-    assert sub.os == ("linux",)
 
 
 # ------------------------------------------------------------------ regressions

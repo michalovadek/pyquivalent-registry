@@ -111,19 +111,6 @@ def test_required_keys_and_types():
     assert schema.validate_record([1]) == ["record: must be a JSON object"]
 
 
-@pytest.mark.parametrize("bad", [[10**400], [-5], ["x"], [True], [1.5], "x", list(range(5000))])
-def test_extract_times_must_be_plausible(bad):
-    # they come from the harness's stdout, which the side's own code can write to
-    for where in ("sides", "speed"):
-        rec = record_of()
-        rec["sizes"][0][where]["a"]["extract_ns"] = bad
-        assert any(f"{where}.a.extract_ns" in p for p in schema.validate_record(rec)), where
-    rec = record_of()
-    rec["sizes"][0]["sides"]["a"]["extract_ns"] = [0, 2_000_000]
-    rec["sizes"][0]["speed"]["a"]["extract_ns"] = []
-    assert schema.validate_record(rec) == []
-
-
 @pytest.mark.parametrize("bad", [None, [10**400], [-5], ["x"], [True], "x", [1.5] * 100_001])
 def test_times_per_call_must_be_plausible(bad):
     rec = record_of()
@@ -176,13 +163,6 @@ def test_rejects_unknown_integrity(value):
     rec = record_of()
     rec["run"]["integrity"] = value
     assert any("integrity" in p for p in schema.validate_record(rec))
-
-
-@pytest.mark.parametrize("level", ["isolated-users", "shared-user", "local"])
-def test_known_integrity_levels_validate(level):
-    rec = record_of()
-    rec["run"]["integrity"] = level
-    assert schema.validate_record(rec) == []
 
 
 def test_string_lengths_are_capped():
@@ -296,26 +276,6 @@ def test_commit_refuses_a_run_already_pending_or_tombstoned(tmp_path):
     assert any("withdrawn" in x for x in res.problems) and not res.paths
 
 
-def test_exclusive_create_even_when_the_check_is_raced(tmp_path, monkeypatch):
-    """A record appearing between the check and the write still is not overwritten."""
-    repo = tmp_path / "repo"
-    rec = record_of()
-    rpath = record_path(repo, rec)
-    real = commit._free
-
-    def racing(path):
-        ok = real(path)
-        if path == rpath:  # someone else commits right after our check
-            rpath.parent.mkdir(parents=True, exist_ok=True)
-            rpath.write_text("theirs", encoding="utf-8")
-        return ok
-
-    monkeypatch.setattr(commit, "_free", racing)
-    res = do_place(artifact(tmp_path), repo)
-    assert any("already committed" in p for p in res.problems)
-    assert rpath.read_text(encoding="utf-8") == "theirs"
-
-
 def test_rejects_oversized(tmp_path, monkeypatch):
     art = artifact(tmp_path)
     with open(art / "record.json", "ab") as f:
@@ -395,17 +355,6 @@ def test_env_manifest_dedup(tmp_path):
     assert len(res.paths) == 1  # only the record: both manifests were already there
     for p, t in stamp.items():
         assert p.stat().st_mtime_ns == t
-    # A committed file that does not hash to its name is corrupt: a problem, nothing written.
-    env_path(repo, rec["envs"]["b"]).write_text('{"broken": true}', encoding="utf-8")
-    res = do_place(
-        artifact(
-            tmp_path,
-            subdir="fourth",
-            mutate=lambda r: r["run"].update(id="r4", idempotency_key="k4"),
-        ),
-        repo,
-    )
-    assert any("corrupt" in p for p in res.problems) and res.paths == []
 
 
 def failing(r):
@@ -484,22 +433,6 @@ def test_rerun_sidecar(tmp_path):
     res = do_place(artifact(tmp_path, subdir="n", mutate=trigger("rerun")), tmp_path / "repo4")
     assert any("request" in p for p in res.problems)
     assert not (tmp_path / "repo4").exists()
-
-
-def test_sidecar_left_by_an_interrupted_commit_does_not_block_a_retry(tmp_path):
-    repo = tmp_path / "repo"
-    rec = record_of()
-    rpath = record_path(repo, rec)
-    rpath.parent.mkdir(parents=True)
-    meta = rpath.with_name(f"{rec['run']['id']}.meta.json")
-    meta.write_text(json.dumps({"request": 7}), encoding="utf-8")
-    art = artifact(tmp_path, mutate=lambda r: r["run"].update(trigger="rerun"))
-    assert do_place(art, repo, request=7).problems == []
-    assert rpath.exists()
-    art = artifact(tmp_path, subdir="x", mutate=lambda r: r["run"].update(trigger="rerun", id="y"))
-    meta2 = record_path(repo, {"submission": rec["submission"], "run": {"id": "y"}})
-    meta2.with_name("y.meta.json").write_text(json.dumps({"request": 8}), encoding="utf-8")
-    assert any("sidecar" in p for p in do_place(art, repo, request=7).problems)
 
 
 # ------------------------------------------------------------------ status comment

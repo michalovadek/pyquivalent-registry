@@ -11,6 +11,7 @@ from dataclasses import replace
 import pytest
 from fakes import StubRefs
 from pyq_registry import resolve
+from pyq_registry.github import GitHubError
 from pyquivalent.submission import Side, parse_submission, side_is_pinned
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -111,7 +112,7 @@ def test_an_unknown_ref_is_left_as_given_and_noted():
 
 
 def test_lookup_failure_is_raised():
-    with pytest.raises(resolve.ResolveError):
+    with pytest.raises(GitHubError):
         resolve.resolve_side(side("r", "github::o/r@main"), StubRefs(fail=True))
 
 
@@ -154,59 +155,6 @@ class Resp(io.BytesIO):
 
 def http_error(code):
     return urllib.error.HTTPError("https://x", code, "no", {}, io.BytesIO(b""))  # type: ignore[arg-type]
-
-
-def test_client_asks_for_the_sha_media_type(monkeypatch):
-    seen = []
-
-    def fake(req, timeout=None):
-        seen.append(req)
-        return Resp(SHA.encode())
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
-    refs = resolve.GitHubRefs(api="https://api.example.test", token="tok")
-    assert refs.sha("o", "r", "feature/x") == SHA
-    req = seen[0]
-    assert req.full_url == "https://api.example.test/repos/o/r/commits/feature%2Fx"
-    assert req.get_header("Accept") == "application/vnd.github.sha"
-    assert req.get_header("Authorization") == "Bearer tok"
-
-
-def test_client_default_branch_then_commit(monkeypatch):
-    answers = [Resp(json.dumps({"default_branch": "trunk"}).encode()), Resp(SHA.encode())]
-    seen = []
-
-    def fake(req, timeout=None):
-        seen.append(req.full_url)
-        return answers.pop(0)
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
-    assert resolve.GitHubRefs(api="https://a.test").sha("o", "r", None) == SHA
-    assert seen == ["https://a.test/repos/o/r", "https://a.test/repos/o/r/commits/trunk"]
-
-
-@pytest.mark.parametrize(("code", "found"), [(404, None), (422, None)])
-def test_client_unknown_ref(monkeypatch, code, found):
-    monkeypatch.setattr(
-        urllib.request, "urlopen", lambda req, timeout=None: (_ for _ in ()).throw(http_error(code))
-    )
-    assert resolve.GitHubRefs(api="https://a.test").sha("o", "r", "x") is found
-
-
-@pytest.mark.parametrize("code", [403, 429, 500])
-def test_client_outage_or_rate_limit_is_an_error(monkeypatch, code):
-    monkeypatch.setattr(
-        urllib.request, "urlopen", lambda req, timeout=None: (_ for _ in ()).throw(http_error(code))
-    )
-    with pytest.raises(resolve.ResolveError) as e:
-        resolve.GitHubRefs(api="https://a.test", token="sekret").sha("o", "r", "x")
-    assert "sekret" not in str(e.value)
-
-
-def test_client_refuses_a_reply_that_is_not_a_sha(monkeypatch):
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Resp(b"<html>"))
-    with pytest.raises(resolve.ResolveError):
-        resolve.GitHubRefs(api="https://a.test").sha("o", "r", "x")
 
 
 def test_pinned_like_requires_the_commit_a_snapshot_pins():

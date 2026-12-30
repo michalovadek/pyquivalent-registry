@@ -28,7 +28,6 @@ MAX_TEXT = TEXT_MAX + 100  # error text and log tails (the engine cuts them at T
 EXTRACT_MAX_ROWS = Limits().extract_max_rows
 EXTRACT_MAX_BYTES = Limits().extract_max_bytes  # of compact JSON, as the engine measures
 MAX_PROBLEMS = 20
-MAX_NS_VALUES = 4096  # extract_ns: one per process, or one per warm sample event
 MAX_ROUNDS = 100_000  # per_call_ns: one per timed round
 VALUE_COUNTS = ("compared", "on_a", "on_b", "identical")
 
@@ -120,18 +119,6 @@ def _obj(problems: list[str], parent: dict, key: str, path: str) -> dict | None:
     return v
 
 
-def _check_ns_list(problems: list[str], path: str, v: Any) -> None:
-    """A list of nanosecond counts (or none): whole numbers in [0, 2**63).
-    These come from the harness's stdout, which a side's own code can write to."""
-    if v is None:
-        return
-    ok = isinstance(v, list) and len(v) <= MAX_NS_VALUES
-    if not ok or not all(_is_int(t) and 0 <= t < 2**63 for t in v):
-        problems.append(
-            f"{path}: must be a list of at most {MAX_NS_VALUES} whole numbers from 0 to 2**63"
-        )
-
-
 def _check_warnings(problems: list[str], path: str, side: dict) -> None:
     """A side's warnings (or none): at most MAX_WARNINGS non-empty
     strings of at most WARNING_CHARS, and a boolean ``warnings_capped``. They come from
@@ -205,14 +192,12 @@ def _check_size(problems: list[str], size: Any, i: int, max_rows: int | None) ->
                 v = side.get(key)
                 if isinstance(v, str) and len(v) > MAX_TEXT:
                     problems.append(f"{path}.sides.{x}.{key}: longer than {MAX_TEXT} characters")
-            _check_ns_list(problems, f"{path}.sides.{x}.extract_ns", side.get("extract_ns"))
             _check_warnings(problems, f"{path}.sides.{x}", side)
     speed = size.get("speed")
     if isinstance(speed, dict):
         for x in ("a", "b"):
             sx = speed.get(x)
             if isinstance(sx, dict):
-                _check_ns_list(problems, f"{path}.speed.{x}.extract_ns", sx.get("extract_ns"))
                 _check_times(problems, f"{path}.speed.{x}.per_call_ns", sx.get("per_call_ns"))
             elif sx is not None:
                 problems.append(f"{path}.speed.{x}: must be an object or null")

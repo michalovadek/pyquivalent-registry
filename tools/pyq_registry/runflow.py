@@ -26,7 +26,7 @@ from .schedule import latest_dispatches, run_time
 from .schema import safe_id
 from .state import utc
 
-TRIGGERS = ("new", "rerun", "retry", "rotation", "noise")
+TRIGGERS = ("new", "rerun", "retry", "rotation")
 OSES = ("linux", "windows", "macos")
 OS_TEXT = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
 # Linux runs every process of a side as a systemd unit of its own user (the engine's
@@ -69,8 +69,8 @@ def dispatch_from_env(env: Mapping[str, str]) -> tuple[Dispatched | None, list[s
     trigger, os_name = env.get("PYQ_TRIGGER", ""), env.get("PYQ_OS", "")
     key, request = env.get("PYQ_KEY", ""), env.get("PYQ_REQUEST", "")
     problems = []
-    if not safe_id(sid):
-        problems.append("PYQ_SUBMISSION_ID is not a plain name")
+    if not (safe_id(sid) and sid.isdigit()):
+        problems.append("PYQ_SUBMISSION_ID is not an issue number")
     if not safe_id(rid):
         problems.append("PYQ_RUN_ID is not a plain name")
     if trigger not in TRIGGERS:
@@ -117,9 +117,9 @@ def _parts(record: Any) -> tuple[dict, dict, dict] | str:
 
 def stamp(record: Any, d: Dispatched, content_hash: str) -> list[str]:
     """Give ``record`` the dispatch's identity, in place; the problems instead if the record
-    is not what this dispatch should have produced (then nothing is changed). The recorded
-    integrity must be the one the OS's sandbox gives; a ``shared-user`` run gets
-    ``SHARED_NOTE`` as its ``run.integrity_note``."""
+    is not what this dispatch should have produced (then nothing is changed). The engine must
+    have run in the OS's sandbox. A run without one is recorded as ``shared-user``, with
+    ``SHARED_NOTE``."""
     if not _HASH.fullmatch(content_hash):
         return ["the resolved content hash is not a sha256: hash"]
     parts = _parts(record)
@@ -129,10 +129,11 @@ def stamp(record: Any, d: Dispatched, content_hash: str) -> list[str]:
     problems = []
     if machine.get("os") != d.os:
         problems.append(f"the record ran on {esc(machine.get('os'), 40)}, not on {d.os}")
-    want = INTEGRITY_BY_OS[d.os]
-    if run.get("integrity") != want:
+    shared = INTEGRITY_BY_OS[d.os] == "shared-user"
+    engine = "local" if shared else INTEGRITY_BY_OS[d.os]  # the engine's own word for it
+    if run.get("integrity") != engine:
         problems.append(
-            f"the record's integrity is {esc(run.get('integrity'), 40)}; a {d.os} run is {want}"
+            f"the record's integrity is {esc(run.get('integrity'), 40)}; a {d.os} run is {engine}"
         )
     if sub.get("content_hash") != content_hash:
         problems.append("the record's submission is not the one the resolve step wrote")
@@ -142,8 +143,8 @@ def stamp(record: Any, d: Dispatched, content_hash: str) -> list[str]:
     run["id"] = d.run_id
     run["trigger"] = d.trigger
     run["idempotency_key"] = d.key
-    if want == "shared-user":
-        run["integrity_note"] = SHARED_NOTE
+    if shared:
+        run["integrity"], run["integrity_note"] = "shared-user", SHARED_NOTE
     return []
 
 

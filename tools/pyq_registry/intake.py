@@ -35,7 +35,7 @@ RUNNING = "pyq:running"
 INVALID = "pyq:invalid"
 
 Status = Literal["accepted", "invalid", "rate_limited", "ignored"]
-CommentKind = Literal["none", "status", "rerun", "reply", "merge"]
+CommentKind = Literal["none", "status", "rerun", "reply", "missing"]
 
 
 @dataclass
@@ -47,9 +47,8 @@ class IntakeResult:
     issue: int | None = None
     # status: post/update the whole status comment; rerun: replace only its rerun block
     # (``comment_md`` is the fallback body if there is no status comment yet); reply: a new
-    # standalone comment; merge: post ``comment_md`` only if there is no status comment, and
-    # otherwise add its results block only where the comment has none (never overwrite);
-    # none: nothing to post.
+    # standalone comment; missing: post ``comment_md`` only if there is no status comment
+    # (never overwrite one); none: nothing to post.
     comment_kind: CommentKind = "none"
     rerun_block: str = ""
 
@@ -68,14 +67,9 @@ def apply(result: IntakeResult, gh) -> None:
         gh.remove_label(result.issue, label)
     if result.comment_kind == "reply":
         gh.create_comment(result.issue, result.comment_md)
-    elif result.comment_kind == "merge":
-        existing = gh.find_bot_comment(result.issue, comments.MARKER)
-        if existing is None:
+    elif result.comment_kind == "missing":
+        if gh.find_bot_comment(result.issue, comments.MARKER) is None:
             gh.create_comment(result.issue, result.comment_md)
-        else:
-            merged = comments.merge_status(existing["body"], result.comment_md)
-            if merged != existing["body"]:
-                gh.update_comment(existing["id"], merged)
     elif result.comment_kind in ("status", "rerun"):
         existing = gh.find_bot_comment(result.issue, comments.MARKER)
         if result.comment_kind == "rerun" and existing:

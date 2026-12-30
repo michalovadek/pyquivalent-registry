@@ -152,3 +152,28 @@ def test_bad_utf8_and_truncation(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Resp(full))
     with pytest.raises(github.GitHubTruncated):
         github.GitHub("o/r").list_repo_comments(__import__("datetime").datetime(2026, 1, 1))
+
+
+def test_sha_of_a_ref(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "sekret")
+    monkeypatch.setattr(github.time, "sleep", lambda s: None)
+    sha = "0123456789abcdef" * 2 + "01234567"
+    seen, answers = [], {"commits/main": {"sha": sha}, "commits/HEAD": {"sha": sha}}
+    codes = {"commits/gone": 404, "commits/a%2Fb": 422, "commits/busy": 403, "commits/odd": None}
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.full_url)
+        tail = "/".join(req.full_url.split("/")[-2:])
+        if codes.get(tail):
+            raise http_error(codes[tail])
+        return Resp(json.dumps(answers.get(tail, {"sha": "<html>"})).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    gh = github.GitHub("o/r")
+    assert gh.sha("own", "repo", "main") == sha == gh.sha("own", "repo", None)  # default branch
+    assert seen[0] == "https://api.github.com/repos/own/repo/commits/main"
+    assert gh.sha("own", "repo", "gone") is None and gh.sha("own", "repo", "a/b") is None
+    for ref in ("busy", "odd"):  # a rate limit; an answer that is no commit
+        with pytest.raises(github.GitHubError) as e:
+            gh.sha("own", "repo", ref)
+        assert "sekret" not in str(e.value)

@@ -8,8 +8,6 @@ th { background: #fafafa; }
 pre { background: #f6f6f6; padding: .6rem; overflow-x: auto; font-family: ui-monospace, Consolas, Menlo, monospace; }
 td:first-child { white-space: nowrap; }
 .muted { color: #666; font-size: .9rem; }
-.stale { color: #8a5a00; font-size: .85rem; }
-.mark { text-align: center; font-weight: bold; }
 .report { font-size: .9rem; line-height: 1.35; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem 1rem; }
 dt { color: #555; }

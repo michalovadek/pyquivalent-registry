@@ -2,8 +2,7 @@
 
 The runner job calls this as its trusted step, before any submitted code runs: a branch or
 tag named in a submission becomes the exact commit it pointed to, so the record says what
-ran and the install fetches one fixed tarball. The lookup client is injectable; the default
-one asks the GitHub REST API (``GITHUB_TOKEN`` is used only if set, for the rate limit).
+ran and the install fetches one fixed tarball. The lookups go through ``github.GitHub``.
 
 Forms handled (anything else is left exactly as given and installed as given):
 
@@ -18,29 +17,21 @@ Forms handled (anything else is left exactly as given and installed as given):
 
 A ref that GitHub does not know is left as given and noted (the install then reports it as a
 package that could not be installed). A lookup that fails for another reason (rate limit,
-outage) raises ``ResolveError``: an infrastructure failure, retried later.
+outage) raises ``GitHubError``: an infrastructure failure, retried later.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from pyquivalent.submission import Side, Submission, load_submission, parse_submission
+from pyquivalent.submission import Side, Submission, parse_submission
 
 from .schema import safe_id
 from .state import dump_json, read_snapshot
-
-DEFAULT_API = "https://api.github.com"
-TIMEOUT = 20
-NOISE_ID = "noise"
-NOISE_FILE = Path("noise") / "avsa.toml"
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _OWNER = r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))"
@@ -61,10 +52,6 @@ _R_GIT = re.compile(
 
 class PinMismatch(ValueError):
     """A record names another commit than the one its snapshot pins."""
-
-
-class ResolveError(RuntimeError):
-    """A lookup failed for a reason other than an unknown ref (rate limit, outage)."""
 
 
 class Refs(Protocol):
@@ -205,67 +192,17 @@ def load_snapshot(repo: Path, submission_id: str) -> Submission:
 
 
 def load_dispatched(repo: Path, submission_id: str, request: str | None) -> Submission:
-    """The submission a dispatch runs: the noise check, a ``/rerun`` request or the snapshot.
+    """The submission a dispatch runs: a ``/rerun`` request or the snapshot.
 
     Raises ValueError for ids that are not plain names (they become paths)."""
     if not safe_id(submission_id):
         raise ValueError("the submission id is not a plain name")
     if request is not None and not request.isdigit():
         raise ValueError("the rerun request is not a number")
-    if submission_id == NOISE_ID:
-        return load_submission(repo / NOISE_FILE)
     if request is not None:
         path = repo / "submissions" / f"{submission_id}.reruns" / f"{int(request)}.json"
         return parse_submission(json.loads(path.read_text(encoding="utf-8"))["submission"])
     return load_snapshot(repo, submission_id)
-
-
-# ------------------------------------------------------------------ the default client
-
-
-class GitHubRefs:
-    """Commit lookups through the GitHub REST API (public repositories)."""
-
-    def __init__(self, api: str = DEFAULT_API, token: str | None = None) -> None:
-        self.api = api.rstrip("/")
-        self._token = token
-
-    def _get(self, path: str, accept: str) -> bytes | None:
-        req = urllib.request.Request(self.api + path)
-        req.add_header("User-Agent", "pyquivalent-registry")
-        req.add_header("Accept", accept)
-        if self._token:
-            req.add_unredirected_header("Authorization", f"Bearer {self._token}")
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as e:
-            if e.code in (404, 409, 422):  # no such repo or ref (409: an empty repository)
-                return None
-            raise ResolveError(f"GitHub answered HTTP {e.code} for {path}") from None
-        except (urllib.error.URLError, OSError) as e:
-            raise ResolveError(
-                f"GitHub could not be reached for {path}: {type(e).__name__}"
-            ) from None
-
-    def sha(self, owner: str, repo: str, ref: str | None) -> str | None:
-        base = f"/repos/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(repo, safe='')}"
-        if ref is None:
-            raw = self._get(base, "application/vnd.github+json")
-            if raw is None:
-                return None
-            try:
-                ref = str(json.loads(raw)["default_branch"])
-            except (ValueError, KeyError, TypeError):
-                raise ResolveError(f"unexpected reply for {base}") from None
-        raw = self._get(f"{base}/commits/{urllib.parse.quote(ref, safe='')}",
-                        "application/vnd.github.sha")  # fmt: skip
-        if raw is None:
-            return None
-        sha = raw.decode("ascii", "replace").strip()
-        if not _FULL_SHA.fullmatch(sha):
-            raise ResolveError(f"unexpected reply for {base}/commits")
-        return sha
 
 
 def write_outputs(out: Path, sub: Submission, entries: list[dict], meta: dict[str, Any]) -> None:

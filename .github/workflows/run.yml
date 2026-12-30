@@ -16,7 +16,7 @@
 # The scheduler counts a dispatch as in flight for the runner, compare and commit timeouts
 # plus a margin (pyq_registry.runflow.in_flight_window; a test checks it against this file).
 #
-# Dispatched through the API by the scheduler (and noise.yml). The inputs reach scripts only
+# Dispatched through the API by the scheduler. The inputs reach scripts only
 # through env:, and the commands check them again.
 name: run
 run-name: run ${{ inputs.submission_id }} on ${{ inputs.os }} (${{ inputs.trigger }})
@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       submission_id:
-        description: Submission id (the issue number, or noise)
+        description: Submission id (the issue number)
         required: true
         type: string
       run_id:
@@ -36,7 +36,7 @@ on:
         description: Why the run was dispatched
         required: true
         type: choice
-        options: [new, rerun, retry, rotation, noise]
+        options: [new, rerun, retry, rotation]
       os:
         description: Operating system
         required: true
@@ -141,7 +141,7 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             who=(--sandbox systemd)
           else
-            who=(--integrity shared-user)
+            who=(--sandbox none)
           fi
           status=0
           uv run --locked --no-editable pyquivalent run "$PYQ_ROOT/submission/submission.json" \
@@ -165,7 +165,7 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             who=(--sandbox systemd)
           else
-            who=(--integrity shared-user)
+            who=(--sandbox none)
           fi
           status=0
           # --side-total: config.toml per_side_minutes x 60

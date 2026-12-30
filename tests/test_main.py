@@ -75,7 +75,7 @@ def test_intake_prepares_files_then_apply_writes_github(tmp_path):
     assert cli(["intake-apply", "--repo", str(repo), "--result", str(res)], gh, env) == 0
     assert gh.labels[1] == {"pyq:submission", "pyq:queued"}
     assert gh.find_bot_comment(1, comments.MARKER) is not None
-    assert {"scheduler.yml", "site.yml", "noise.yml"} <= set(gh.enabled)
+    assert {"scheduler.yml", "site.yml"} <= set(gh.enabled)
     assert gh.dispatched == [("scheduler.yml", "main", {})]
 
 
@@ -313,15 +313,6 @@ def test_resolve_a_rerun_request_with_a_git_ref(tmp_path):
     assert refs[0]["sha"] == SHA and refs[0]["tarball"] == tarball
 
 
-def test_resolve_the_noise_submission(tmp_path):
-    out = tmp_path / "work"
-    env = environ(tmp_path, PYQ_SUBMISSION_ID="noise", PYQ_REQUEST="")
-    assert cli(["resolve", "--repo", str(REGISTRY), "--out", str(out)], None, env,
-               refs=StubRefs({})) == 0  # fmt: skip
-    noise = load_submission(REGISTRY / "noise" / "avsa.toml")
-    assert load_submission(out / "submission.json") == noise
-
-
 @pytest.mark.parametrize(("sid", "req"), [("../1", ""), ("1", "x"), ("", ""), ("1", "../2")])
 def test_resolve_refuses_bad_inputs(tmp_path, sid, req):
     out = tmp_path / "work"
@@ -407,7 +398,7 @@ def stamp_env(tmp_path, out, **over):
 
 
 def test_stamp_sets_the_registry_identity(tmp_path):
-    out = record_dir(tmp_path, run__integrity="shared-user")
+    out = record_dir(tmp_path, run__integrity="local")
     assert cli(["stamp", "--out", str(out)], None, stamp_env(tmp_path, out)) == 0
     rec = read_record(out)
     assert rec["submission"]["id"] == "1"
@@ -444,7 +435,7 @@ def test_stamp_refuses_mismatches(tmp_path, over):
 def test_stamp_refuses_an_integrity_the_os_cannot_have(tmp_path):
     out = record_dir(tmp_path, run__integrity="isolated-users")  # a windows run cannot be
     assert cli(["stamp", "--out", str(out)], None, stamp_env(tmp_path, out)) == 1
-    out = record_dir(tmp_path, "out2", run__integrity="local")
+    out = record_dir(tmp_path, "out2", run__integrity="shared-user")
     assert cli(["stamp", "--out", str(out)], None, stamp_env(tmp_path, out)) == 1
     out = record_dir(tmp_path, "out3", run__integrity="shared-user", machine__os="linux")
     assert cli(["stamp", "--out", str(out)], None, stamp_env(tmp_path, out, PYQ_OS="linux")) == 1
@@ -455,7 +446,7 @@ def test_stamp_refuses_an_integrity_the_os_cannot_have(tmp_path):
 
 def stamped(tmp_path: Path, name="art", os_name="windows", rid=RID, key=KEY, trigger="new",
             asked=("windows",)):  # fmt: skip
-    integrity = "isolated-users" if os_name == "linux" else "shared-user"
+    integrity = "isolated-users" if os_name == "linux" else "local"  # as the engine says
     out = record_dir(tmp_path, name, asked, run__integrity=integrity, machine__os=os_name)
     env = stamp_env(tmp_path, out, PYQ_OS=os_name, PYQ_RUN_ID=rid, PYQ_KEY=key, PYQ_TRIGGER=trigger)
     assert cli(["stamp", "--out", str(out)], None, env) == 0
@@ -678,17 +669,6 @@ def test_commit_refuses_a_bad_artifact(tmp_path, capsys):
     assert "NaN" in capsys.readouterr().out
 
 
-def test_commit_apply_for_noise_touches_no_issue(tmp_path):
-    res = tmp_path / "noise.json"
-    res.write_text(json.dumps({"submission_id": "noise", "run_id": RID, "os": "linux",
-                               "published": True, "comment": "x", "paths": [],
-                               "problems": []}), encoding="utf-8")  # fmt: skip
-    gh = fake()
-    assert cli(["commit-apply", "--repo", str(tmp_path), "--result", str(res)], gh,
-               environ(tmp_path)) == 0  # fmt: skip
-    assert gh.writes == ["dispatch_workflow"] and gh.dispatched == [("site.yml", "main", {})]
-
-
 # ------------------------------------------------------------------ finalize
 
 
@@ -742,60 +722,10 @@ def test_finalize_gives_up_after_seven_capped_days(tmp_path):
     assert schedule.final_marker(KEY, RID, "gave-up") in last
 
 
-def test_finalize_leaves_other_states_and_noise_alone(tmp_path):
+def test_finalize_leaves_other_states_alone(tmp_path):
     gh = fake(make_issue(1, labels=("pyq:submission", "pyq:queued")))
     assert cli(["finalize", "--repo", str(tmp_path)], gh, finalize_env(tmp_path)) == 0
     assert gh.writes == []
-    env = finalize_env(tmp_path, PYQ_SUBMISSION_ID="noise", PYQ_OS="linux")
-    assert cli(["finalize", "--repo", str(tmp_path)], gh, env) == 0
-    assert gh.writes == []
-
-
-# ------------------------------------------------------------------ noise
-
-
-def test_nothing_is_reported_about_the_times(tmp_path):
-    """The noise runs are listed on the site; however far apart, their times open no issue."""
-    repo = tmp_path / "repo"
-    for i in range(4):
-        when = NOW - timedelta(days=7 * (i + 1))
-        rec = json.loads((FIX / "records" / "ols" / "record.json").read_text(encoding="utf-8"))
-        rid = f"{when:%Y%m%dT%H%M%S}-linux-00000{i}"
-        rec["submission"]["id"] = "noise"
-        rec["run"].update(id=rid, trigger="noise", finished=when.isoformat())
-        rec["sizes"][0]["speed"]["b"]["per_call_ns"] = [9e9, 9e9, 9e9]  # far slower than A
-        path = repo / "records" / "no" / "noise" / f"{rid}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(rec), encoding="utf-8")
-    gh = fake()
-    assert cli(["noise-report", "--repo", str(repo)], gh, environ(tmp_path)) == 0
-    assert gh.writes == []
-
-
-def test_noise_report_counts_infra_retries(tmp_path):
-    gh = fake(make_issue(1))
-    for k in range(21):
-        bot_comment(gh, 1, schedule.ATTEMPT_MARKER, NOW - timedelta(days=1, minutes=k))
-    bot_comment(gh, 1, schedule.ATTEMPT_MARKER, NOW - timedelta(days=9))
-    assert cli(["noise-report", "--repo", str(tmp_path)], gh, environ(tmp_path)) == 0
-    health = [i for i in gh.issues.values() if "pyq:health" in gh.labels[i["number"]]]
-    assert len(health) == 1 and "21" in health[0]["body"]
-
-
-def test_noise_report_dispatches_the_weekly_run_once(tmp_path):
-    repo = tmp_path / "repo"
-    (repo / "noise").mkdir(parents=True)
-    shutil.copy(REGISTRY / "noise" / "avsa.toml", repo / "noise" / "avsa.toml")
-    gh = fake()
-    assert cli(["noise-report", "--repo", str(repo), "--dispatch"], gh, environ(tmp_path)) == 0
-    ((wf, ref, inputs),) = gh.dispatched
-    sub = load_submission(repo / "noise" / "avsa.toml")
-    key = schedule.idempotency_key(
-        sub.content_hash(), "noise", "2026-12-16", "linux", None, "noise"
-    )
-    assert (wf, ref) == ("run.yml", "main")
-    assert inputs == {"submission_id": "noise", "run_id": f"20261216T120000-linux-{key[:6]}",
-                      "trigger": "noise", "os": "linux", "request": "", "key": key}  # fmt: skip
 
 
 # ------------------------------------------------------------------ fix round 2
@@ -1062,39 +992,37 @@ def test_commit_apply_says_the_rerun_ran(tmp_path):
     assert "queued" not in body and "**Rerun 2 ran**; its results are above." in body
 
 
-def test_noise_report_counts_finalize_requeues_apart(tmp_path):
-    """M3: the health check counts the reaper's requeues and finalize's separately."""
-    gh = fake(make_issue(1))
-    for k in range(21):
-        bot_comment(gh, 1, schedule.FINALIZE_ATTEMPT_MARKER, NOW - timedelta(days=1, minutes=k))
-    for k in range(5):
-        bot_comment(gh, 1, schedule.ATTEMPT_MARKER, NOW - timedelta(days=1, minutes=k))
-    assert cli(["noise-report", "--repo", str(tmp_path)], gh, environ(tmp_path)) == 0
-    (health,) = [i for i in gh.issues.values() if "pyq:health" in gh.labels[i["number"]]]
-    assert "21 runs were requeued by finalize" in health["body"]
-    assert "by the reaper" not in health["body"]  # 5 is under the limit
-
-
 # ------------------------------------------------------------------ residuals
 
 
-def test_schedule_merges_a_duplicate_marker_comment(tmp_path):
-    """A second marker comment (a create retried after a 5xx) is merged into the first one
-    and deleted at the next dispatch; finalize meanwhile reads the newest line, not the
-    duplicate's stale one."""
+def test_a_duplicate_marker_comment_does_no_harm(tmp_path):
+    """A second marker comment (a create retried after a 5xx) stays; every reader takes the
+    lines of both, so the newest dispatch is still the latest."""
     gh = running_issue()  # the first marker comment holds RID (windows, 11:00)
     stale = marker("1", os="windows", key="ef" * 32, at=NOW - timedelta(days=1))
     bot_comment(gh, 1, schedule.with_marker(None, stale), NOW - timedelta(days=1))  # duplicate
     assert cli(["finalize", "--repo", str(tmp_path)], gh, finalize_env(tmp_path)) == 0
     assert gh.labels[1] == {"pyq:submission", "pyq:queued"}  # RID is the latest: requeued
     repo = accept(tmp_path, gh, 1)  # its snapshot; the issue stays queued
-    gh.writes.clear()
     assert cli(["schedule", "--repo", str(repo)], gh, environ(tmp_path)) == 0
-    logs = [c for c in gh.comments[1] if schedule.MARKERS in c["body"]]
-    assert len(logs) == 1 and "delete_comment" in gh.writes
-    runs = [p.run for p in schedule.posted(logs)]
-    assert schedule.posted([{"body": stale}])[0].run in runs and RID in runs
-    assert len(runs) == 3 and runs[-1].startswith("20261216T120000-linux-")
+    runs = [p.run for p in schedule.posted(gh.comments[1])]
+    assert len(runs) == 3 and RID in runs and runs[-1].startswith("20261216T120000-linux-")
+
+
+def test_the_reaper_closes_an_issue_whose_records_are_there(tmp_path):
+    """commit-apply and finalize both failed after the push: requeued, the issue would stay
+    queued for good, since nothing is left to run."""
+    repo = tmp_path / "repo"
+    art = stamped(tmp_path)
+    snapshot(repo, art)
+    args = ["commit", "--repo", str(repo), "--artifact", str(art), "--result",
+            str(tmp_path / "c.json")]  # fmt: skip
+    assert cli(args, fake(), commit_env(tmp_path, art)) == 0
+    gh = running_issue()
+    later = NOW + timedelta(hours=9)
+    assert cli(["reap", "--repo", str(repo)], gh, environ(tmp_path), now=later) == 0
+    assert gh.labels[1] == {"pyq:submission", "pyq:done"}
+    assert "create_comment" not in gh.writes
 
 
 def stopped(*state):

@@ -33,7 +33,7 @@ EXIT_USAGE = 2
 EXIT_TEMPFAIL = 75
 SWEEP_MIN_AGE = timedelta(minutes=10)  # younger issues may still have their own run queued
 SWEEP_MAX = 20
-SCHEDULED_WORKFLOWS = ("scheduler.yml", "site.yml", "noise.yml")  # GitHub's 60-day rule
+SCHEDULED_WORKFLOWS = ("scheduler.yml", "site.yml")  # GitHub's 60-day rule
 REAPER_TEXT = "The run did not report back within 7 hours."
 FINALIZE_TEXT = "The run on {os} (run `{run}`) did not complete ({why})."
 REQUEUED_TEXT = "It is queued again. Nothing from the unfinished run is published."
@@ -210,9 +210,8 @@ def _intake(ctx: Ctx) -> int:
 def _sweep(ctx: Ctx) -> list:
     """Open submissions with no state label, older than ``SWEEP_MIN_AGE``: intake runs that
     GitHub dropped (a concurrency group keeps only one pending run) or whose apply step
-    failed after the snapshot was pushed (then the snapshot exists and only the label and a
-    missing status comment are redone: an existing status comment is merged into, never
-    overwritten)."""
+    failed after the snapshot was pushed (then only the label and a missing status comment are
+    redone)."""
     from . import comments, intake
     from .resolve import load_snapshot
 
@@ -228,7 +227,7 @@ def _sweep(ctx: Ctx) -> list:
             if (ctx.repo / "submissions" / f"{n}.json").exists():
                 body = comments.accepted(load_snapshot(ctx.repo, str(n)),
                                          rotation_days=cfg.rotation_period_days)  # fmt: skip
-                out.append(intake.IntakeResult("accepted", body, ["pyq:queued"], [], n, "merge"))
+                out.append(intake.IntakeResult("accepted", body, ["pyq:queued"], [], n, "missing"))
             else:
                 out.append(intake.prepare({"action": "opened", "issue": issue}, ctx.gh,
                                           repo_root=ctx.repo, cfg=cfg, now=ctx.now))  # fmt: skip
@@ -321,7 +320,15 @@ def _reap(ctx: Ctx) -> int:
         if state_of_labels(label_names(i)) == "running" and _read_comments(ctx, i)
     ]
     by_id = {str(i["number"]): i for i in running}
-    requeue, cap = schedule.reap(running, ctx.now)
+    # Stuck because the jobs after the push failed: the records are there, so close the issue.
+    stuck = {sid for sids in schedule.reap(running, ctx.now) for sid in sids}
+    settled = {
+        sid
+        for sid in stuck
+        if schedule.posted(by_id[sid]["comments"])
+        and _settle(ctx, int(sid), label_names(by_id[sid]), by_id[sid]["comments"])
+    }
+    requeue, cap = schedule.reap([i for i in running if str(i["number"]) not in settled], ctx.now)
     for sid in requeue:
         _requeue(ctx, int(sid), label_names(by_id[sid]), REAPER_TEXT, [schedule.ATTEMPT_MARKER])
     for sid in cap:
@@ -347,14 +354,10 @@ def _finalize(ctx: Ctx) -> int:
     event says who cancelled), so it is requeued; to stop a submission, add ``pyq:invalid``
     first (and lock the issue): an invalid issue is never requeued or marked done here."""
     from . import runflow, schedule, state
-    from .resolve import NOISE_ID
 
     d, problems = runflow.dispatch_from_env(ctx.env)
     if d is None:
         raise Usage("; ".join(problems))
-    if d.submission_id == NOISE_ID or not d.submission_id.isdigit():
-        _say(f"finalize: {d.submission_id} has no issue")
-        return 0
     n, gh = int(d.submission_id), ctx.gh
     labels = label_names(gh.get_issue(n))  # labels first, then comments
     if state_of_labels(labels) != "running":
@@ -384,12 +387,9 @@ def _post_marker(ctx: Ctx, n: int, line: str, cache: dict[int, list[dict[str, An
     """Append ``line`` to issue ``n``'s marker comment by editing it (no notification), or
     post the comment if the issue has none yet. ``cache`` holds the bot's comments by issue
     and is kept current, so several dispatches of one issue in a cycle all land.
-
     A second marker comment (a create retried after a 5xx that had in fact succeeded) is
-    merged into the first one and then deleted; if the delete fails it stays, harmless,
-    since readers drop repeated lines and order them by dispatch time."""
+    left alone: readers take the lines of all of them."""
     from . import schedule
-    from .github import GitHubError
 
     if n not in cache:
         cache[n] = ctx.bot_comments(n)
@@ -397,17 +397,8 @@ def _post_marker(ctx: Ctx, n: int, line: str, cache: dict[int, list[dict[str, An
     if not found:
         cache[n].append(ctx.gh.create_comment(n, schedule.with_marker(None, line)))
         return
-    first, extra = found[0], found[1:]
-    body = schedule.with_marker("\n".join(str(c.get("body", "")) for c in found), line)
-    ctx.gh.update_comment(first["id"], body)
-    first["body"] = body
-    for c in extra:
-        try:
-            ctx.gh.delete_comment(c["id"])
-        except GitHubError as e:
-            _say(f"::warning::could not delete a duplicate marker comment on {n}: {e}")
-            continue
-        cache[n].remove(c)
+    found[0]["body"] = schedule.with_marker(found[0]["body"], line)
+    ctx.gh.update_comment(found[0]["id"], found[0]["body"])
 
 
 def _schedule(ctx: Ctx) -> int:
@@ -496,15 +487,7 @@ def _resolve(ctx: Ctx) -> int:
         sub = resolve.load_dispatched(ctx.repo, sid, request)
     except (ValueError, OSError, KeyError, TypeError, SubmissionError) as e:
         raise Usage(f"cannot load submission {sid[:40]!r}: {type(e).__name__}") from None
-    refs = ctx.refs or resolve.GitHubRefs(
-        api=ctx.env.get("GITHUB_API_URL") or resolve.DEFAULT_API,
-        token=ctx.env.get("GITHUB_TOKEN") or None,
-    )
-    try:
-        new, entries = resolve.resolve_submission(sub, refs)
-    except resolve.ResolveError as e:
-        _say(f"::error::resolving git references failed: {e}")
-        return EXIT_TEMPFAIL
+    new, entries = resolve.resolve_submission(sub, ctx.refs or ctx.gh)
     meta = {"submission_id": sid, "request": request, "resolved_at": ctx.now.isoformat()}
     resolve.write_outputs(Path(ctx.args.out), new, entries, meta)
     _github_output(ctx.env, "content_hash", new.content_hash())
@@ -623,7 +606,6 @@ def _commit(ctx: Ctx) -> int:
 
 def _commit_apply(ctx: Ctx) -> int:
     from . import comments, runflow
-    from .resolve import NOISE_ID
 
     try:
         doc = json.loads(Path(ctx.args.result).read_text(encoding="utf-8"))
@@ -632,33 +614,32 @@ def _commit_apply(ctx: Ctx) -> int:
     if doc.get("problems"):
         raise Usage("the commit result has problems: nothing to apply")
     sid, os_name = str(doc["submission_id"]), str(doc["os"])
-    if sid != NOISE_ID:
-        if not sid.isdigit() or os_name not in runflow.OSES:
-            raise Usage("the commit result names no issue")
-        n, gh = int(sid), ctx.gh
-        labels = label_names(gh.get_issue(n))  # labels before comments: see _settle
-        bots = ctx.bot_comments(n)
-        md = runflow.results_md(
-            os_name, bool(doc["published"]), str(doc["comment"]), runflow.site_url(ctx.env)
-        )
-        status = next((c for c in bots if comments.MARKER in str(c.get("body", ""))), None)
-        if status is not None:
-            body = comments.with_os_results(status["body"], os_name, md)
-            if doc.get("trigger") == "rerun" and doc.get("published"):
-                body = comments.with_rerun_ran(body, str(doc.get("request") or ""))
-            gh.update_comment(status["id"], body)
-        else:
-            gh.create_comment(n, comments.with_os_results(comments.MARKER + "\n", os_name, md))
-        if state_of_labels(labels) == "running":
-            _settle(ctx, n, labels, bots)
-        # The run's slot is free: what waits for one need not wait for the scheduler's cron,
-        # which GitHub often starts hours late.
-        _dispatch(ctx, "scheduler.yml", {})
+    if not sid.isdigit() or os_name not in runflow.OSES:
+        raise Usage("the commit result names no issue")
+    n, gh = int(sid), ctx.gh
+    labels = label_names(gh.get_issue(n))  # labels before comments: see _settle
+    bots = ctx.bot_comments(n)
+    md = runflow.results_md(
+        os_name, bool(doc["published"]), str(doc["comment"]), runflow.site_url(ctx.env)
+    )
+    status = next((c for c in bots if comments.MARKER in str(c.get("body", ""))), None)
+    if status is not None:
+        body = comments.with_os_results(status["body"], os_name, md)
+        if doc.get("trigger") == "rerun" and doc.get("published"):
+            body = comments.with_rerun_ran(body, str(doc.get("request") or ""))
+        gh.update_comment(status["id"], body)
+    else:
+        gh.create_comment(n, comments.with_os_results(comments.MARKER + "\n", os_name, md))
+    if state_of_labels(labels) == "running":
+        _settle(ctx, n, labels, bots)
+    # The run's slot is free: what waits for one need not wait for the scheduler's cron,
+    # which GitHub often starts hours late.
+    _dispatch(ctx, "scheduler.yml", {})
     _dispatch(ctx, "site.yml", {})
     return 0
 
 
-# ------------------------------------------------------------------ site and noise
+# ------------------------------------------------------------------ site
 
 
 def _site(ctx: Ctx) -> int:
@@ -670,44 +651,6 @@ def _site(ctx: Ctx) -> int:
     for w in report.warnings:
         _say(f"warning: {w}", err=True)
     _say(f"built {report.pages} pages into {ctx.args.out}")
-    return 0
-
-
-def _noise_report(ctx: Ctx) -> int:
-    from pyquivalent.submission import load_submission
-
-    from . import noise, schedule, state
-    from .github import GitHubTruncated
-    from .resolve import NOISE_FILE, NOISE_ID
-
-    gh = ctx.gh
-    runs = state.load_history(ctx.repo, NOISE_ID).get(NOISE_ID, [])
-    try:
-        since = ctx.now - timedelta(days=noise.RETRY_DAYS)
-        counts = noise.retry_counts(gh.list_repo_comments(since=since), ctx.now, ctx.bot)
-    except GitHubTruncated:
-        counts = None
-    findings = noise.retry_findings(counts)
-    if findings:
-        if gh.list_issues(labels=[noise.HEALTH_LABEL], state="open"):
-            _say("health check: findings, and a health issue is already open")
-        else:
-            gh.create_issue(noise.HEALTH_TITLE, noise.health_body(findings), [noise.HEALTH_LABEL])
-            _say("health check: opened an issue")
-    else:
-        _say("health check: nothing to report")
-    if ctx.args.dispatch:
-        sub = load_submission(ctx.repo / NOISE_FILE)
-        date = ctx.now.astimezone(UTC).date().isoformat()
-        key = schedule.idempotency_key(sub.content_hash(), "noise", date, "linux", None, NOISE_ID)
-        if any(r.idempotency_key == key for r in runs):
-            _say("noise run: already recorded today")
-        else:
-            rid = schedule.run_id(ctx.now, "linux", key)
-            d = schedule.Dispatch(NOISE_ID, "noise", "linux", None, key, date)
-            if not _dispatch_run(ctx, d, rid):
-                return EXIT_TEMPFAIL
-            _say(f"noise run dispatched as {rid}")
     return 0
 
 
@@ -726,7 +669,6 @@ COMMANDS: dict[str, Callable[[Ctx], int]] = {
     "commit-apply": _commit_apply,
     "finalize": _finalize,
     "site": _site,
-    "noise-report": _noise_report,
 }
 
 
@@ -748,7 +690,6 @@ def _parser() -> argparse.ArgumentParser:
         "commit-apply": "update the status comment and labels after a commit",
         "finalize": "requeue, cap or close a run whose workflow failed or was cancelled",
         "site": "build the static site",
-        "noise-report": "weekly health check (and dispatch the A-vs-A run)",
     }
     p = {name: sub.add_parser(name, parents=[common], help=h) for name, h in helps.items()}
     for name in ("intake", "intake-apply", "commit", "commit-apply"):
@@ -762,7 +703,6 @@ def _parser() -> argparse.ArgumentParser:
     where.add_argument("--artifact")
     p["site"].add_argument("--out", type=Path, default=Path("site"))
     p["site"].add_argument("--site-url", default=None)
-    p["noise-report"].add_argument("--dispatch", action="store_true")
     return parser
 
 
@@ -777,7 +717,6 @@ def main(
     """Run one command. Tests inject the GitHub client, the clock, the environment and the
     git-ref lookup."""
     from .github import GitHubError
-    from .resolve import ResolveError
 
     args = _parser().parse_args(argv)
     env = os.environ if environ is None else environ
@@ -787,7 +726,7 @@ def main(
     except Usage as e:
         _say(f"pyq_registry {args.command}: {e}", err=True)
         return EXIT_USAGE
-    except (GitHubError, ResolveError) as e:
+    except GitHubError as e:
         _say(f"::error::pyq_registry {args.command}: {e}")
         return EXIT_TEMPFAIL
 

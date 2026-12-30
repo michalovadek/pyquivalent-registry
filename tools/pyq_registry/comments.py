@@ -55,11 +55,6 @@ def ref_name(ref: str, language: str) -> str:
     return pkg_name(r, language)
 
 
-def code(text: object, limit: int = 300) -> str:
-    """User text as a code span: backticks removed, so links and references can't render."""
-    return f"`{esc(text, limit)}`"
-
-
 def code_block(text: str, limit: int) -> str:
     """``text`` as a fenced code block of whole lines, at most ``limit`` characters of them.
     Backticks become apostrophes, so nothing in it can end the block, and a mention, link or
@@ -202,15 +197,6 @@ def with_rerun_ran(body: str, request: str) -> str:
     if not re.search(rf"\*\*Rerun {request} (?:queued|recorded)\*\*", m.group(0)):
         return body
     return with_rerun(body, rerun_block([f"**Rerun {request} ran**; its results are above."]))
-
-
-def merge_status(existing: str, accepted: str) -> str:
-    """``existing`` kept as it is if it has a results block; else with ``accepted``'s results
-    block added at its end. Nothing in ``existing`` is ever replaced."""
-    if RESULTS_OPEN in existing:
-        return existing
-    m = _RESULTS_RE.search(accepted)
-    return _finish([existing.rstrip("\n"), "", m.group(0)]) if m else existing
 
 
 _OS_SECTION = re.compile(r"<!-- pyq-os:([a-z]+) -->.*?<!-- /pyq-os:\1 -->", re.DOTALL)

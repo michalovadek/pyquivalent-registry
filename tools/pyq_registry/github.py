@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +23,7 @@ DEFAULT_API = "https://api.github.com"
 TIMEOUT = 30
 PER_PAGE = 100
 MAX_PAGES = 20
+_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class GitHubError(RuntimeError):
@@ -54,7 +56,8 @@ class GitHub:
         self.api = os.environ.get("GITHUB_API_URL", DEFAULT_API).rstrip("/")
 
     # ------------------------------------------------------------------ transport
-    def _request(self, method: str, path: str, body: Any = None, *, ok_missing: bool = False):
+    def _request(self, method: str, path: str, body: Any = None, *, missing: tuple[int, ...] = ()):
+        """The parsed answer; None for an empty one or an HTTP status in ``missing``."""
         url = self.api + path
         where = f"{method} {path.split('?')[0]}"
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -75,7 +78,7 @@ class GitHub:
                 if e.code >= 500 and attempt == 1:
                     time.sleep(1)
                     continue
-                if e.code == 404 and ok_missing:
+                if e.code in missing:
                     return None
                 raise GitHubError(f"{where} failed: HTTP {e.code}") from None
             except urllib.error.URLError as e:
@@ -117,7 +120,7 @@ class GitHub:
 
     def remove_label(self, issue: int, label: str) -> None:
         name = urllib.parse.quote(label, safe="")
-        self._request("DELETE", self._r(f"/issues/{issue}/labels/{name}"), ok_missing=True)
+        self._request("DELETE", self._r(f"/issues/{issue}/labels/{name}"), missing=(404,))
 
     # ------------------------------------------------------------------ comments
     def create_comment(self, issue: int, body: str) -> dict[str, Any]:
@@ -125,10 +128,6 @@ class GitHub:
 
     def update_comment(self, comment_id: int, body: str) -> dict[str, Any]:
         return self._request("PATCH", self._r(f"/issues/comments/{comment_id}"), {"body": body})
-
-    def delete_comment(self, comment_id: int) -> None:
-        """Delete one comment (a missing one counts as deleted)."""
-        self._request("DELETE", self._r(f"/issues/comments/{comment_id}"), ok_missing=True)
 
     def find_bot_comment(self, issue: int, marker: str) -> dict[str, Any] | None:
         """The first comment by our bot login that contains ``marker``."""
@@ -140,10 +139,6 @@ class GitHub:
     def list_comments(self, issue: int) -> list[dict[str, Any]]:
         """Every comment of ``issue``, oldest first."""
         return self._paged(self._r(f"/issues/{issue}/comments"))
-
-    def create_issue(self, title: str, body: str, labels: list[str]) -> dict[str, Any]:
-        payload = {"title": title, "body": body, "labels": list(labels)}
-        return self._request("POST", self._r("/issues"), payload)
 
     def list_repo_comments(self, since: datetime) -> list[dict[str, Any]]:
         """Issue comments in the repository created since ``since``, each with ``issue_number``."""
@@ -159,6 +154,19 @@ class GitHub:
     def get_user(self, login: str) -> datetime:
         user = self._request("GET", f"/users/{urllib.parse.quote(login, safe='')}")
         return datetime.fromisoformat(user["created_at"])
+
+    def sha(self, owner: str, repo: str, ref: str | None) -> str | None:
+        """The commit that ``ref`` (None: the default branch) names in a public repository,
+        or None if there is no such repository or ref."""
+        o, r, c = (urllib.parse.quote(x, safe="") for x in (owner, repo, ref or "HEAD"))
+        # 409: an empty repository; 422: not a ref
+        got = self._request("GET", f"/repos/{o}/{r}/commits/{c}", missing=(404, 409, 422))
+        if got is None:
+            return None
+        sha = str(got.get("sha")) if isinstance(got, dict) else ""
+        if not _SHA.fullmatch(sha):
+            raise GitHubError(f"GET /repos/{o}/{r}/commits gave no commit")
+        return sha
 
     def dispatch_workflow(self, file: str, ref: str, inputs: dict[str, str]) -> None:
         path = self._r(f"/actions/workflows/{urllib.parse.quote(file, safe='')}/dispatches")

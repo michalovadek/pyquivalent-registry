@@ -14,7 +14,7 @@ Layout (all paths relative to the repo root):
 
 ``BASE_TRIGGERS`` run the submission as submitted, dispatched by the scheduler without a
 request; ``rerun`` runs it for a ``/rerun`` request. Both may stand for the submission's
-current result (``CURRENT_TRIGGERS``); the ``noise`` check never does.
+current result (``CURRENT_TRIGGERS``).
 """
 
 from __future__ import annotations

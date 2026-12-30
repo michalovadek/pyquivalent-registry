@@ -13,9 +13,6 @@ A record whose idempotency key is already committed (a record or pending record 
 run id) is refused: a run that outlived the scheduler's in-flight window may have been
 dispatched again under the same key, and only the first record of a key counts. The failure
 policy compares the run with earlier runs of the same request (``schedule.publish_decision``).
-
-The order of writes is manifests, then the rerun sidecar, then the record: a record never
-points at a missing manifest.
 """
 
 from __future__ import annotations
@@ -102,33 +99,12 @@ def _parse(data: bytes, label: str, problems: list[str]) -> Any:
     return None
 
 
-def _create(path: Path, data: bytes) -> bool:
-    """Create ``path`` with ``data``; False if it exists already (never overwritten)."""
+def _write_new(path: Path, data: bytes) -> Path:
+    """Create ``path``; FileExistsError if it exists: nothing committed is ever overwritten."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with open(path, "xb") as f:
-            f.write(data)
-    except FileExistsError:
-        return False
-    return True
-
-
-def _holds_hash(path: Path, hex_part: str) -> bool:
-    """Whether the manifest already at ``path`` hashes to ``hex_part``."""
-    try:
-        manifest = parse_json(path.read_text(encoding="utf-8"))
-        return isinstance(manifest, dict) and env_hash(manifest) == f"sha256:{hex_part}"
-    except (OSError, ValueError):
-        return False
-
-
-def _same_sidecar(path: Path, request: int | str | None) -> bool:
-    """Whether the sidecar at ``path`` names ``request`` (whitespace and number-or-text aside)."""
-    try:
-        got = json.loads(path.read_text(encoding="utf-8")).get("request")
-    except (OSError, ValueError, AttributeError):
-        return False
-    return got is not None and str(got) == str(request)
+    with open(path, "xb") as f:
+        f.write(data)
+    return path
 
 
 def read_record(path: Path, problems: list[str]) -> tuple[bytes | None, Any]:
@@ -247,40 +223,14 @@ def place(
         problems.append(f"run {run_id} is already committed")
     if not _free(repo / "tombstones" / f"{run_id}.json"):
         problems.append(f"run {run_id} was withdrawn (tombstoned)")
-    meta = sidecar_path(target)
-    meta_bytes = b""
-    if needs_sidecar:
-        meta_bytes = json.dumps({"request": request}).encode("utf-8")
-        if not _free(meta) and not _same_sidecar(meta, request):
-            problems.append(f"a different sidecar already exists for run {run_id}")
-    to_write: list[tuple[Path, bytes]] = []
-    for hex_part in sorted(referenced):
-        path = env_path(repo, hex_part)
-        if _free(path):
-            to_write.append((path, envs[hex_part]))
-        elif not _holds_hash(path, hex_part):
-            problems.append(f"the committed environment manifest {hex_part[:12]} is corrupt")
     if problems:
         return PlaceResult(problems=problems)
 
-    written: list[Path] = []
-    for path, data in to_write:
-        if _create(path, data):
-            written.append(path)
-        elif not _holds_hash(path, path.stem):  # created by someone else in the meantime
-            problems.append(f"the committed environment manifest {path.stem[:12]} is corrupt")
-            return PlaceResult(paths=written, problems=problems)
+    new = [(p, envs[h]) for h in sorted(referenced) if _free(p := env_path(repo, h))]
     if needs_sidecar:
-        if _create(meta, meta_bytes):
-            written.append(meta)
-        elif not _same_sidecar(meta, request):
-            problems.append(f"a different sidecar already exists for run {run_id}")
-            return PlaceResult(paths=written, problems=problems)
-    if not _create(target, raw):
-        problems.append(f"run {run_id} is already committed")
-        return PlaceResult(paths=written, problems=problems)
-    written.append(target)
-    return PlaceResult(paths=written, published=published, problems=[], comment=comment)
+        new.append((sidecar_path(target), json.dumps({"request": request}).encode("utf-8")))
+    written = [_write_new(path, data) for path, data in [*new, (target, raw)]]
+    return PlaceResult(paths=written, published=published, comment=comment)
 
 
 # ---------------------------------------------------------------- the status comment

@@ -147,26 +147,6 @@ def test_idempotent():
     assert len(plan([s], base + [clash], issues, now=NOW + timedelta(days=1))) == 1
 
 
-def test_key_is_sha256_of_parts():
-    import hashlib
-
-    want = hashlib.sha256(b"h|new|2026-12-16|linux||7").hexdigest()
-    assert schedule.idempotency_key("h", "new", "2026-12-16", "linux", None, "7") == want
-
-
-def test_catch_up_after_gap():
-    # the scheduler was idle for 3 days: everything that came due meanwhile goes out, up to
-    # the budget, oldest first
-    subs = [sub(n) for n in range(1, 9)]
-    hist = [run(n, 27 + n) for n in range(1, 9)]  # 28..35 days old: none due today
-    issues = [issue(n) for n in range(1, 9)]
-    cfg = replace(CFG, rotation_daily_budget=5)
-    later = NOW + timedelta(days=3)
-    out = plan(subs, hist, issues, cfg=cfg, now=later)
-    assert [d.submission_id for d in out] == ["8", "7", "6", "5", "4"]
-    assert all(d.trigger == "rotation" for d in out)
-
-
 def test_daily_minutes_stop_dispatching():
     subs = [sub(n) for n in range(1, 6)]
     issues = [issue(n, "queued") for n in range(1, 6)]

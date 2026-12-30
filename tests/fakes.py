@@ -41,11 +41,11 @@ class StubRefs:
         self.fail = fail
 
     def sha(self, owner, repo, ref):
-        from pyq_registry.resolve import ResolveError
+        from pyq_registry.github import GitHubError
 
         self.calls.append((owner, repo, ref))
         if self.fail:
-            raise ResolveError("rate limited")
+            raise GitHubError("rate limited")
         return self.table.get((owner, repo, ref))
 
 
@@ -149,11 +149,6 @@ class FakeGitHub:
                     return c
         raise KeyError(comment_id)
 
-    def delete_comment(self, comment_id: int) -> None:
-        self.writes.append("delete_comment")
-        for cs in self.comments.values():
-            cs[:] = [c for c in cs if c["id"] != comment_id]
-
     def find_bot_comment(self, issue: int, marker: str) -> dict[str, Any] | None:
         for c in self.comments.get(issue, []):
             if c["user"]["login"] == BOT_LOGIN and marker in c["body"]:
@@ -167,15 +162,6 @@ class FakeGitHub:
 
             raise GitHubTruncated(f"issue {issue} has too many comments")
         return [dict(c) for c in self.comments.get(issue, [])]
-
-    def create_issue(self, title: str, body: str, labels: list[str]) -> dict[str, Any]:
-        self.writes.append("create_issue")
-        n = max(self.issues, default=0) + 1
-        issue = {"number": n, "title": title, "body": body, "state": "open",
-                 "user": {"login": BOT_LOGIN, "type": "Bot"}, "labels": list(labels),
-                 "created_at": "2026-01-01T00:00:00+00:00"}  # fmt: skip
-        self.add_issue(issue)
-        return self.get_issue(n)
 
     def list_repo_comments(self, since: datetime) -> list[dict[str, Any]]:
         """Like GitHub's ``since``: comments *updated* since then (an edit counts). A comment
