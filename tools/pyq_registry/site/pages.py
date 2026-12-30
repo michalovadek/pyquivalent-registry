@@ -4,37 +4,35 @@
 from __future__ import annotations
 
 import html
+import math
 import warnings
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from pyquivalent.summary import STATUS_TEXT, extract_times
+from pyquivalent.summary import STATUS_TEXT, format_summary
 
+from ..noise import times_apart
+from ..runflow import OS_TEXT
 from .model import (
+    DASH,
     DEFAULT_THRESHOLD,
     Run,
     Sub,
     as_dict,
-    ci95,
-    coverage_text,
+    cells,
     day,
-    digits_summary,
-    finite,
-    headline,
-    headline_text,
+    digits_of,
     one_decimal,
     side_packages,
-    single_process,
     size_digits,
     slug,
-    speed_text,
-    summary_notes,
     versions,
     versions_text,
 )
 
-DASH = "—"
 THRESHOLDS = tuple(range(1, 16))
+REPORT_LINES = 50  # in each list of a run page's report
+TIMES = "median time per call ± IQR/2"
 
 
 def e(x: object) -> str:
@@ -71,13 +69,15 @@ def layout(title: str, body: str, *, root: str, scripts: Iterable[str] = ()) -> 
         f'<header><a href="{root}index.html">pyquivalent registry</a>'
         f' · <a href="{root}howto/index.html">use the data</a></header>'
         f"<main>{body}</main>"
-        "<footer>Agreement is reported as a degree (digits of agreement), never as a verdict."
+        "<footer>The registry reports how much two outputs differ and gives no verdict."
         "</footer></body></html>\n"
     )
 
 
 def _num_attr(d: float | None) -> str:
-    return "" if d is None else f"{d:.6g}"
+    if d is None:
+        return ""
+    return "-Infinity" if d == -math.inf else f"{d:.6g}"  # as JavaScript's parseFloat reads it
 
 
 def mark(d: float | None) -> str:
@@ -86,9 +86,19 @@ def mark(d: float | None) -> str:
     return "✓" if d >= DEFAULT_THRESHOLD else "✗"
 
 
-def _size_label(size: dict[str, Any]) -> str:
-    n = finite(size.get("size"))
-    return f"{int(n):,} rows" if n is not None and n == int(n) else DASH
+def _report(record: dict[str, Any], *, lines_max: int = 5) -> str:
+    """The report ``pyquivalent run`` prints; a dash, with a warning, for a record it cannot
+    read."""
+    try:
+        return f'<pre class="report">{e(format_summary(record, lines_max=lines_max))}</pre>'
+    except Exception as ex:  # noqa: BLE001 - untrusted record content
+        warnings.warn(f"skipped a report: {ex!r}", stacklevel=2)
+        return f"<p>{DASH}</p>"
+
+
+def _lines(run: Run) -> str:
+    """One line per size: how much its values differ (see ``Cells.line``)."""
+    return "<br>".join(e(cells(s).line) for s in run.sizes) or DASH
 
 
 def _stale_text(notes: list[str]) -> str:
@@ -105,19 +115,6 @@ def _versions_cell(run: Run, sub: Sub, notes: dict[str, list[str]] | None) -> st
     return "<br>".join(p for p in parts if p)
 
 
-def _speed_cell(size: dict[str, Any]) -> str:
-    sp = size.get("speed")
-    text = e(speed_text(sp))
-    if text != DASH and single_process(sp):
-        text += ' <span class="flag">[single process]</span>'
-    sides = as_dict(size.get("sides"))
-    heavy = [x.upper() for x in ("a", "b") if as_dict(sides.get(x)).get("extract_outweighs_call")
-             is True]  # fmt: skip
-    if text != DASH and heavy:
-        text += f' <span class="flag">[extract outweighs call: {", ".join(heavy)}]</span>'
-    return text
-
-
 def _outcome_words(outcomes: object) -> str:
     if not isinstance(outcomes, list) or not outcomes:
         return "none"
@@ -130,18 +127,14 @@ def _outcome_words(outcomes: object) -> str:
 def index_page(runs: list[tuple[Sub, Run]], *, built: str, pairs: set[str]) -> str:
     rows = []
     for sub, run in runs:
-        low, without, nc = digits_summary(run.sizes)
-        lowest = (f"{one_decimal(low)} digits" if low is not None else DASH) + summary_notes(
-            without, len(run.sizes), nc
-        )
         rows.append(
             f'<tr><td>{day(run.finished)}</td><td><a href="s/{e(sub.id)}/">{e(sub.title)}</a></td>'
-            f"<td>{pair_link(sub, '', pairs)}</td><td>{lowest}</td>"
+            f"<td>{pair_link(sub, '', pairs)}</td><td>{_lines(run)}</td>"
             f'<td><a href="r/{e(run.run_id)}/">run</a></td></tr>'
         )
     table = (
         '<table id="latest"><thead><tr><th>date</th><th>comparison</th><th>pair</th>'
-        "<th>lowest headline across sizes</th><th></th></tr></thead><tbody>"
+        "<th>values differ by at most</th><th></th></tr></thead><tbody>"
         + "".join(rows)
         + "</tbody></table>"
         if rows
@@ -149,14 +142,14 @@ def index_page(runs: list[tuple[Sub, Run]], *, built: str, pairs: set[str]) -> s
     )
     body = (
         "<h1>Do two implementations agree?</h1>"
-        "<p>An automated record of how closely two implementations of the same computation "
-        "agree, and how fast each one is.</p>"
+        "<p>An automated record of how much the outputs of two implementations of the same "
+        "computation differ, and how long each one takes.</p>"
         '<p><label>Search <input id="q" type="search" placeholder="package, function or title">'
         '</label></p><ul id="results"></ul>'
         "<noscript><p>Search needs JavaScript; the latest runs are listed below.</p></noscript>"
         f"<h2>Latest runs</h2>{table}"
         '<p>The <a href="noise/">weekly A-vs-A noise check</a> runs the same code on both '
-        "sides, to show how noisy the speed measurement is.</p>"
+        "sides, to show how noisy the times are.</p>"
         f'<p class="muted">Site built {e(built)}.</p>'
     )
     return layout("Registry", body, root="", scripts=("search.js",))
@@ -196,14 +189,15 @@ def pair_page(
         notes = stale.get((sub.id, run.run_id))
         sizes = run.sizes or [{}]
         for size in sizes:
-            d = size_digits(size)
+            d, c = size_digits(size), cells(size)
             rows.append(
                 f'<tr data-digits="{_num_attr(d)}"><td>{day(run.finished)}</td>'
                 f'<td><a href="../../s/{e(sub.id)}/">{e(sub.title)}</a></td>'
-                f"<td>{_size_label(size)}</td><td>{_versions_cell(run, sub, notes)}</td>"
+                f"<td>{_versions_cell(run, sub, notes)}</td>"
                 f"<td>{_or_dash(run.cpu_model)}</td><td>{_or_dash(run.integrity)}</td>"
-                f"<td>{e(coverage_text(size))}</td><td>{e(headline_text(headline(size)))}</td>"
-                f'<td class="mark">{mark(d)}</td><td>{_speed_cell(size)}</td>'
+                f"<td>{'! ' if c.marked else ''}{e(c.size)}</td><td>{e(c.difference)}</td>"
+                f'<td class="mark">{mark(d)}</td><td>{e(c.a)}</td><td>{e(c.b)}</td>'
+                f"<td>{e(c.compared)}</td>"
                 f'<td><a href="../../r/{e(run.run_id)}/">record</a></td></tr>'
             )
     options = "".join(
@@ -214,15 +208,14 @@ def pair_page(
     body = (
         f"<h1>{e(names[0])} ↔ {e(names[1])}</h1>"
         f"<p>Last checked {day(last) if last else DASH}.</p>"
-        f'<p><label>Threshold <select id="threshold">{options}</select> digits</label> '
-        f'<span class="muted">marks show ✓ at or above the threshold, ✗ below it, and {DASH} '
-        "when a run has no digits. They are a reading aid for your own threshold, not a "
-        "judgement.</span></p>"
-        '<table id="runs"><thead><tr><th>date</th><th>comparison</th><th>size</th>'
-        "<th>versions</th><th>CPU</th><th>integrity</th><th>coverage</th><th>headline</th>"
-        "<th>at threshold</th><th>speed (B/A)</th><th></th></tr></thead><tbody>"
-        + "".join(rows)
-        + "</tbody></table>"
+        f'<p><label>Threshold <select id="threshold">{options}</select> digits.</label> '
+        f'<span class="muted">The marks show ✓ when the values agree to at least this many digits, '
+        f"✗ when they agree to fewer, and {DASH} when no numbers were compared. A difference of "
+        "0.000001% is 8 digits.</span></p>"
+        '<table id="runs"><thead><tr><th>date</th><th>comparison</th>'
+        "<th>versions</th><th>CPU</th><th>integrity</th><th>size</th><th>differ by at most</th>"
+        f"<th>at threshold</th><th>A, {TIMES}</th><th>B, {TIMES}</th><th>values compared</th>"
+        "<th></th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
     )
     return layout(f"{names[0]} ↔ {names[1]}", body, root="../../", scripts=("threshold.js",))
 
@@ -263,24 +256,30 @@ def _run_rows(sub: Sub, runs: list[Run], stale: dict[tuple[str, str], dict[str, 
     rows = []
     for run in reversed(runs):
         notes = stale.get((sub.id, run.run_id))
-        per_size = (
-            "<br>".join(f"{_size_label(s)}: {e(headline_text(headline(s)))}" for s in run.sizes)
-            or DASH
-        )
-        speed = "<br>".join(_speed_cell(s) for s in run.sizes) or DASH
+        shown = [cells(s) for s in run.sizes]
+        times = "<br>".join(e(f"{c.size}: A {c.a}, B {c.b}") for c in shown) or DASH
         rows.append(
             f"<tr><td>{day(run.finished)}</td><td>{_or_dash(run.trigger)}</td>"
             f"<td>{_versions_cell(run, sub, notes)}</td>"
             f"<td>{_or_dash(run.machine.get('os'))}</td><td>{_or_dash(run.cpu_model)}</td>"
-            f"<td>{_or_dash(run.integrity)}</td><td>{per_size}</td><td>{speed}</td>"
+            f"<td>{_or_dash(run.integrity)}</td><td>{_lines(run)}</td><td>{times}</td>"
             f'<td><a href="../../r/{e(run.run_id)}/">record</a></td></tr>'
         )
     if not rows:
         return ""
     return (
         "<table><thead><tr><th>date</th><th>trigger</th><th>versions</th><th>OS</th><th>CPU</th>"
-        "<th>integrity</th><th>headline per size</th><th>speed (B/A)</th><th></th></tr>"
+        f"<th>integrity</th><th>differ by at most</th><th>{TIMES}</th><th></th></tr>"
         f"</thead><tbody>{''.join(rows)}</tbody></table>"
+    )
+
+
+def _latest_reports(sub: Sub) -> str:
+    """The report of the newest current run on each operating system."""
+    latest = {str(r.machine.get("os") or DASH): r for r in sub.current}  # oldest first
+    return "".join(
+        f"<h2>Result on {e(OS_TEXT.get(os, os))}</h2>{_report(latest[os].record)}"
+        for os in sorted(latest)
     )
 
 
@@ -314,7 +313,7 @@ def submission_page(
         f"<h1>{e(sub.title)}</h1><p>{e(sub.description)}</p>"
         f"<p>Pair: {pair_link(sub, '../../', pairs)}. "
         f"Last checked {day(last.finished) if last else DASH}.</p>"
-        f"{var}<h2>Runs</h2>"
+        f"{var}{_latest_reports(sub)}<h2>Runs</h2>"
         + (current or "<p>No runs of the submission as submitted yet.</p>")
         + f"<h2>Code</h2>{code}"
     )
@@ -384,7 +383,7 @@ def _side_block(run: Run, sub: Sub, x: str, manifest: dict[str, Any] | None) -> 
 def _alignment_block(size: dict[str, Any]) -> str:
     al = size.get("alignment")
     if not isinstance(al, dict):
-        return f"<p>Coverage: {DASH}</p>"
+        return f"<p>{DASH}</p>"
     rows = "".join(
         f"<tr><td>{e(t.get('name'))}</td><td>{e(t.get('aligned_rows'))}</td>"
         f"<td>{e(t.get('rows_only_a'))}</td><td>{e(t.get('rows_only_b'))}</td>"
@@ -393,8 +392,7 @@ def _alignment_block(size: dict[str, Any]) -> str:
         if isinstance(t, dict)
     )
     return (
-        f"<p>Coverage: {e(coverage_text(size))}.</p>"
-        "<table><thead><tr><th>table</th><th>rows compared</th><th>only in A</th>"
+        "<table><thead><tr><th>table</th><th>rows matched</th><th>only in A</th>"
         f"<th>only in B</th><th>outcomes</th></tr></thead><tbody>{rows}</tbody></table>"
     )
 
@@ -411,10 +409,11 @@ def _agreement_table(size: dict[str, Any]) -> str:
         for c in t.get("columns") or []:
             if not isinstance(c, dict):
                 continue
-            w, p50 = finite(c.get("worst")), finite(c.get("p50"))
+            w, p50 = digits_of(c.get("worst")), digits_of(c.get("p50"))
+            kind = f"{e(c.get('kind'))}{' (p-value)' if c.get('derived') is True else ''}"
             rows.append(
                 f"<tr><td>{e(t.get('table'))}</td><td>{e(c.get('column'))}</td>"
-                f"<td>{e(c.get('kind'))}</td><td>{e(c.get('n'))}</td>"
+                f"<td>{kind}</td><td>{e(c.get('n'))}</td>"
                 f"<td>{DASH if w is None else one_decimal(w)}</td>"
                 f"<td>{DASH if p50 is None else one_decimal(p50)}</td>"
                 f"<td>{e(c.get('mismatches'))}</td><td>{e(c.get('not_comparable'))}</td></tr>"
@@ -422,9 +421,9 @@ def _agreement_table(size: dict[str, Any]) -> str:
     if not rows:
         return f"<p>{DASH}</p>"
     return (
-        "<table><thead><tr><th>table</th><th>column</th><th>kind</th><th>cells</th>"
-        "<th>lowest digits</th><th>median digits</th><th>mismatches</th>"
-        f"<th>not comparable</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        "<table><thead><tr><th>table</th><th>column</th><th>kind</th><th>values</th>"
+        "<th>fewest digits</th><th>median digits</th><th>text that differs</th>"
+        f"<th>missing on one side</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
 
 
@@ -463,33 +462,16 @@ def _extracts(size: dict[str, Any]) -> str:
         rows = "".join(
             f"<tr><td>{e(', '.join(map(str, r.get('key') or [])))}</td><td>{e(r.get('a'))}</td>"
             f"<td>{e(r.get('b'))}</td>"
-            f"<td>{DASH if (d := finite(r.get('digits'))) is None else one_decimal(d)}</td></tr>"
+            f"<td>{DASH if (d := digits_of(r.get('digits'))) is None else one_decimal(d)}</td></tr>"
             for r in w.get("rows") or []
             if isinstance(r, dict)
         )
         out.append(
-            f"<h5>Lowest digits: {e(w.get('table'))}.{e(w.get('column'))}</h5>"
+            f"<h5>Most differing values: {e(w.get('table'))}.{e(w.get('column'))}</h5>"
             "<table><thead><tr><th>key</th><th>A</th><th>B</th><th>digits</th></tr></thead>"
             f"<tbody>{rows}</tbody></table>"
         )
     return "".join(out) or f"<p>{DASH}</p>"
-
-
-@_safe
-def _certified(size: dict[str, Any]) -> str:
-    cert = size.get("certified")
-    if not isinstance(cert, dict):
-        return f"<p>{DASH}</p>"
-    return "".join(
-        f"<p>Side {x.upper()} against the certified values: "
-        f"{e(headline_text(_report_headline(cert.get(x))))}</p>"
-        for x in ("a", "b")
-    )
-
-
-def _report_headline(report: object) -> dict[str, Any] | None:
-    h = report.get("headline") if isinstance(report, dict) else None
-    return h if isinstance(h, dict) else None
 
 
 @_safe
@@ -519,24 +501,15 @@ def _size_block(size: dict[str, Any]) -> str:
         for x in ("a", "b")
         if isinstance(sides.get(x), dict) and (st := sides[x].get("status")) is not None
     )
-    sp = size.get("speed")
-    speed = _speed_cell(size)
-    proto = sp.get("protocol") if isinstance(sp, dict) else None
-    basis = proto.get("ci_basis") if isinstance(proto, dict) else None
+    c = cells(size)
     return (
-        f'<section class="size"><h3>{_size_label(size)}</h3>'
+        f'<section class="size"><h3>{e(c.size)}</h3>'
         f"<p>Statuses: {status or DASH}. Outcomes: {_outcome_words(size.get('outcomes'))}.</p>"
         f"{_input_check(size)}"
         f"{_warnings_block(size)}"
-        f"<h4>Alignment</h4>{_alignment_block(size)}"
-        f'<h4>Agreement</h4><p class="headline">{e(headline_text(headline(size)))}</p>'
-        f"{_agreement_table(size)}"
-        f"<h4>Certified values</h4>{_certified(size)}"
-        f"<h4>Speed</h4><p>{speed}"
-        + (f' <span class="muted">(interval basis: {e(basis)})</span>' if basis else "")
-        + "</p>"
-        + _extract_note(size)
-        + f"<h4>Output samples</h4>{_extracts(size)}</section>"
+        f"<h4>Digits of agreement</h4>{_agreement_table(size)}"
+        f"<h4>Matching</h4>{_alignment_block(size)}"
+        f"<h4>Output samples</h4>{_extracts(size)}</section>"
     )
 
 
@@ -566,14 +539,6 @@ def _warnings_block(size: dict[str, Any]) -> str:
     )
 
 
-@_safe
-def _extract_note(size: dict[str, Any]) -> str:
-    times = extract_times(size)
-    if not times:
-        return ""
-    return f'<p class="muted">extract(result), not part of the speed ratio: {e(times)}</p>'
-
-
 def run_page(
     run: Run,
     sub: Sub,
@@ -591,7 +556,9 @@ def run_page(
     href, title = home or (f"../../s/{e(sub.id)}/", sub.title)
     body = (
         f'<h1><a href="{href}">{e(title)}</a></h1>'
-        f"<p>Run {e(run.run_id)}, finished {e(run.finished.strftime('%Y-%m-%d %H:%M UTC'))}.</p>"
+        f"<p>Run {e(run.run_id)}, finished {e(run.finished.strftime('%Y-%m-%d %H:%M UTC'))}. "
+        'Everything it measured is in <a href="record.json">record.json</a>.</p>'
+        + _report(rec, lines_max=REPORT_LINES)
         + _kv(
             [
                 ("trigger", r.get("trigger")),
@@ -617,32 +584,30 @@ def run_page(
 
 
 def noise_page(runs: list[Run]) -> str:
-    """The weekly A-vs-A runs, newest first: the same code on both sides, so the speed
-    interval should contain 1."""
+    """The weekly A-vs-A runs, newest first: the same code on both sides, so the two times
+    should be close."""
     rows = []
     for run in runs:
         for size in run.sizes or [{}]:
-            sp = as_dict(size.get("speed"))
-            ratio = finite(sp.get("ratio"))
-            lo, hi = ci95(sp)
-            interval = DASH if lo is None or hi is None else f"[{lo:.3f}, {hi:.3f}]"
+            c = cells(size)
+            apart = times_apart(size.get("speed"))
+            overlap = DASH if apart is None else ("no" if apart else "yes")
             rows.append(
                 f"<tr><td>{day(run.finished)}</td><td>{_or_dash(run.cpu_model)}</td>"
-                f"<td>{_size_label(size)}</td>"
-                f"<td>{DASH if ratio is None else f'{ratio:.3f}'}</td><td>{interval}</td>"
+                f"<td>{e(c.size)}</td><td>{e(c.a)}</td><td>{e(c.b)}</td><td>{overlap}</td>"
                 f'<td><a href="../r/{e(run.run_id)}/">record</a></td></tr>'
             )
     table = (
-        "<table><thead><tr><th>date</th><th>CPU</th><th>size</th><th>ratio (B/A)</th>"
-        f"<th>95% interval</th><th></th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+        f"<table><thead><tr><th>date</th><th>CPU</th><th>size</th><th>A, {TIMES}</th>"
+        f"<th>B, {TIMES}</th><th>overlap</th><th></th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
         if rows
         else "<p>No noise runs yet.</p>"
     )
     body = (
         "<h1>A-vs-A noise check</h1><p>Every week the registry runs the same code on both "
-        "sides (numpy <code>lstsq</code>, on Linux). The speed ratio should be close to 1 and "
-        "its interval should contain 1; when intervals often exclude 1, the speed measurement "
-        "is noisier than its intervals say. These runs are not comparisons and appear on no "
+        "sides (numpy <code>lstsq</code>, on Linux). The two times differ only by noise, so "
+        "the ranges given by ± should overlap. These runs are not comparisons and appear on no "
         "pair, package or search page.</p>" + table
     )
     return layout("A-vs-A noise check", body, root="../")
@@ -667,8 +632,13 @@ def howto_page(site_url: str) -> str:
     body = (
         "<h1>Use the data</h1><p>Every run is listed, flat, in "
         f"<code>data/runs.json</code>. Each entry has the submission, the packages, the "
-        "finish time, the machine, the integrity level, and per size the digits headline, "
-        "the speed ratio with its interval and the outcomes.</p>"
+        "finish time, the machine, the integrity level, and per size the largest relative "
+        "difference as a percentage and in digits of agreement, how many values were compared, "
+        "the quartiles of each side's time per call in nanoseconds and the outcomes. Digits are "
+        'a number, or <code>"-inf"</code> for an infinite difference.</p>'
+        "<p>The full record of a run is at <code>r/&lt;run_id&gt;/record.json</code>. "
+        '<a href="https://github.com/michalovadek/pyquivalent/blob/main/docs/records.md">Reading '
+        "a record</a> describes it.</p>"
         "<p>Each entry also has its <code>trigger</code>, and <code>current</code> says "
         "whether it may stand for the submission's current result. Runs of the submission "
         "as submitted (<code>new</code>, <code>rotation</code>, <code>retry</code>, "

@@ -376,7 +376,7 @@ STARTED, FINISHED = "2026-12-16T11:05:00Z", "2026-12-16T11:30:00Z"  # RID dispat
 
 def record_dir(tmp_path: Path, name: str = "out", **edits) -> Path:
     out = tmp_path / name
-    shutil.copytree(FIX / "records" / "longley", out)
+    shutil.copytree(FIX / "records" / "ols", out)
     rec = json.loads((out / "record.json").read_text(encoding="utf-8"))
     rec["run"].update(started=STARTED, finished=FINISHED)
     for dotted, value in edits.items():
@@ -520,7 +520,8 @@ def test_commit_places_files_then_apply_updates_the_issue(tmp_path):
     assert cli(["commit-apply", "--repo", str(repo), "--result", str(res)], gh, env) == 0
     assert gh.calls.index("get_issue") < gh.calls.index("list_comments")  # labels first
     text = gh.find_bot_comment(1, comments.MARKER)["body"]
-    assert "Accepted" not in text and "windows" in text and RID in text
+    assert "Accepted" not in text and "**Windows**" in text and f"run {RID} (new)" in text
+    assert "differ by at most" in text and "3 of 3" in text  # the engine's report
     assert f"{SITE}/s/1/" in text and "{site_url}" not in text
     assert gh.labels[1] == {"pyq:submission", "pyq:done"}
     assert gh.dispatched == [("site.yml", "main", {})]
@@ -549,7 +550,7 @@ def test_commit_apply_waits_for_every_os_of_the_dispatch(tmp_path):
     assert cli(["commit", *args2, "--artifact", str(art2)], gh, env2) == 0
     assert cli(["commit-apply", *args2], gh, env2) == 0
     text = gh.find_bot_comment(1, comments.MARKER)["body"]
-    assert "windows" in text and "linux" in text and RID in text and other_rid in text
+    assert "**Windows**" in text and "**Linux**" in text and RID in text and other_rid in text
     assert gh.labels[1] == {"pyq:submission", "pyq:done"}
 
 
@@ -727,16 +728,16 @@ def test_finalize_leaves_other_states_and_noise_alone(tmp_path):
 # ------------------------------------------------------------------ noise
 
 
-def noise_record(repo: Path, i: int, ci: list[float], when: datetime) -> None:
-    rec = json.loads((FIX / "records" / "longley" / "record.json").read_text(encoding="utf-8"))
+def noise_record(repo: Path, i: int, apart: bool, when: datetime) -> None:
+    rec = json.loads((FIX / "records" / "ols" / "record.json").read_text(encoding="utf-8"))
     rid = f"{when:%Y%m%dT%H%M%S}-linux-00000{i}"
     rec["submission"]["id"] = "noise"
     rec["run"].update(id=rid, trigger="noise", finished=when.isoformat(),
                       idempotency_key=f"{i:064x}")  # fmt: skip
     rec["machine"]["os"] = "linux"
-    for size in rec["sizes"]:
-        if size.get("speed"):
-            size["speed"]["ci95"] = ci
+    b = 6.4 if apart else 6.15
+    rec["sizes"][0]["speed"]["a"]["per_call_ns"] = [6.0e6, 6.1e6, 6.2e6]  # 6.1 ± 0.1 ms
+    rec["sizes"][0]["speed"]["b"]["per_call_ns"] = [(b - 0.1) * 1e6, b * 1e6, (b + 0.1) * 1e6]
     path = repo / "records" / "no" / "noise" / f"{rid}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rec), encoding="utf-8")
@@ -746,12 +747,14 @@ def noise_record(repo: Path, i: int, ci: list[float], when: datetime) -> None:
 def test_noise_report_opens_one_health_issue(tmp_path, bad, opens):
     repo = tmp_path / "repo"
     for i in range(5):
-        ci = [1.05, 1.2] if 1 <= i <= bad else [0.95, 1.04]  # i=0 is older than the window
-        noise_record(repo, i, ci if i else [1.1, 1.3], NOW - timedelta(days=7 * (5 - i)))
+        # i=0 is older than the window
+        noise_record(repo, i, i == 0 or i <= bad, NOW - timedelta(days=7 * (5 - i)))
     gh = fake()
     assert cli(["noise-report", "--repo", str(repo)], gh, environ(tmp_path)) == 0
     health = [i for i in gh.issues.values() if "pyq:health" in gh.labels[i["number"]]]
     assert len(health) == (1 if opens else 0)
+    if opens:
+        assert "In 2 of the last 4 A-vs-A noise runs" in health[0]["body"]
     assert cli(["noise-report", "--repo", str(repo)], gh, environ(tmp_path)) == 0
     assert len([i for i in gh.issues.values() if "pyq:health" in gh.labels[i["number"]]]) == len(
         health
@@ -1011,21 +1014,14 @@ def test_one_spammed_issue_does_not_stop_reap_or_schedule(tmp_path):
     assert gh2.dispatched == []
 
 
-def test_commit_apply_names_the_trigger(tmp_path):
-    """Finding 5: the status comment names the run's trigger."""
-    repo = tmp_path / "repo"
-    res = tmp_path / "commit.json"
-    res.write_text(json.dumps({"submission_id": "1", "run_id": RID, "os": "windows",
-                               "trigger": "rerun", "request": "2", "published": True,
-                               "comment": "**Results**", "paths": [], "problems": []}),
-                   encoding="utf-8")  # fmt: skip
-    gh = fake(make_issue(1, labels=("pyq:submission", "pyq:done")))
-    status_issue(gh)
-    assert cli(["commit-apply", "--repo", str(repo), "--result", str(res)], gh,
-               environ(tmp_path)) == 0  # fmt: skip
-    assert "trigger `rerun`" in gh.find_bot_comment(1, comments.MARKER)["body"]
-    md = runflow.results_md("linux", RID, True, "x", SITE, trigger="not-a-trigger")
-    assert "trigger" not in md
+def test_commit_apply_names_the_system_and_says_when_a_run_is_held_back():
+    md = runflow.results_md(
+        "macos", True, "```text\n{site_url}\n```\n\n{site_url}/s/1/\n", SITE + "/"
+    )
+    # a placeholder inside the report is the report's own text
+    assert md == f"**macOS**\n\n```text\n{{site_url}}\n```\n\n{SITE}/s/1/"
+    held = runflow.results_md("linux", False, "x", SITE)
+    assert held.startswith("**Linux**\n\nHeld back: ") and held.endswith("\n\nx")
 
 
 def test_commit_apply_says_the_rerun_ran(tmp_path):

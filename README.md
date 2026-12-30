@@ -3,7 +3,7 @@
 The registry is a public record of comparisons run with
 [pyquivalent](https://github.com/michalovadek/pyquivalent). A comparison runs two
 implementations of the same computation, usually one in R and one in Python, on identical
-data. Its record states how many digits their outputs agree to and how fast each one is. The
+data. Its record states how much their outputs differ and how long each one takes. The
 registry gives no verdicts.
 
 ## How a comparison is run
@@ -17,7 +17,10 @@ A workflow checks the submission and saves a copy in `submissions/` without runn
 its code. A scheduler then starts a run on each requested operating system. Each run has
 three jobs. The first runs the submitted code and holds no permissions. The second, which runs
 only the registry's own code, compares the two sides' outputs. The third checks the record,
-commits it to `records/` and starts a rebuild of the site.
+commits it to `records/`, posts its summary on the issue and starts a rebuild of the site. The
+summary is the one `pyquivalent run` prints.
+[Reading a record](https://github.com/michalovadek/pyquivalent/blob/main/docs/records.md)
+explains it.
 
 A submission whose packages are all pinned to exact versions or commits runs once. Any other
 submission is due to run again with the newest releases once its latest run on an operating
@@ -40,15 +43,16 @@ on a later day. Every other result, disagreement included, is published at once.
 
 Each account can open 5 submissions and post 10 `/rerun` comments a day. Accounts younger
 than 30 days are refused. Generated data goes up to 1,000,000 rows, or 100,000 on macOS.
-Each side's outputs may take up to 50 MB, and the job that runs the code stops after 60
-minutes. All limits are in [`config.toml`](config.toml).
+Each side may spend 15 minutes starting and in calls. The job that runs the code stops after
+60 minutes. The registry's limits are in [`config.toml`](config.toml).
 
 ## Security
 
 The job that runs submitted code holds no permissions. No workflow uses a cache, every action
 is pinned to a commit and issue text never appears in a script. On Linux the submitted code
 runs as one unprivileged user per side, with its network blocked. On macOS and Windows both
-sides run as the same user. Each record states whether its two sides ran as separate users.
+sides run as the same user. Every record gives the integrity `shared-user` and notes how its
+sides ran.
 `tests/test_workflows.py` checks these rules in the workflow files.
 
 ## Files

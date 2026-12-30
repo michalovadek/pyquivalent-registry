@@ -23,7 +23,7 @@ _No response_
 
 ### Data
 
-nist/longley
+cross_section/v1
 
 ### Sizes (rows)
 

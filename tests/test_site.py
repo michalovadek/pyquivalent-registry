@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import json
 import re
 import shutil
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from pyq_registry.site import build
+from pyquivalent.summary import format_summary
 
 FIX = Path(__file__).parent / "fixtures" / "records"
 NOW = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
@@ -52,7 +54,7 @@ def variant(name: str, *, sid: str, run: str, finished: str, **edits) -> dict:
 
 
 def fixture_repo(r: Path) -> Path:
-    for name in ("fixest", "longley"):
+    for name in ("fixest", "ols"):
         put_record(r, load(name))
         put_envs(r, name)
     return r
@@ -89,7 +91,7 @@ def all_pages(out: Path) -> list[Path]:
 def test_build_creates_pages(repo: Path, tmp_path: Path) -> None:
     out = tmp_path / "site"
     report = build(repo, out, site_url=SITE_URL, now=NOW)
-    fx, lg = load("fixest"), load("longley")
+    fx, ols = load("fixest"), load("ols")
     for rel in (
         "index.html",
         "search-index.json",
@@ -98,7 +100,8 @@ def test_build_creates_pages(repo: Path, tmp_path: Path) -> None:
         "static/style.css",
         "static/search.js",
         f"r/{fx['run']['id']}/index.html",
-        f"r/{lg['run']['id']}/index.html",
+        f"r/{ols['run']['id']}/index.html",
+        f"r/{ols['run']['id']}/record.json",
         f"s/{fx['submission']['id']}/index.html",
         "pairs/fixest--pyfixest/index.html",
         "packages/fixest/index.html",
@@ -108,14 +111,20 @@ def test_build_creates_pages(repo: Path, tmp_path: Path) -> None:
     assert report.pages == len(list(out.rglob("index.html")))
     assert "Search" in text(out, "index.html")
     run_page = text(out, f"r/{fx['run']['id']}/index.html")
-    assert "12th Gen Intel" in run_page and "14.6 digits on 4 of 4 cells" in run_page
-    assert "2 of 2 rows compared" in run_page and "B/A 1.043" in run_page
-    assert "fixest 0.14.2" in run_page
+    assert html.escape(format_summary(fx, lines_max=50)) in run_page
+    assert "12th Gen Intel" in run_page and "12.4 ± 0.7 ms" in run_page
+    assert "8 of 12" in run_page and "only returned by B" in run_page
+    assert json.loads(text(out, f"r/{fx['run']['id']}/record.json")) == fx
+    # the submission's page opens with the report of its latest run on each system
+    sub_page = text(out, f"s/{fx['submission']['id']}/index.html")
+    assert "<h2>Result on Windows</h2>" in sub_page
+    assert html.escape(format_summary(fx)) in sub_page
 
 
 def test_no_external_assets(site: Path) -> None:
     for p in site.rglob("*.html"):
-        refs = re.findall(r'(?:src|href)="([^"]+)"', p.read_text(encoding="utf-8"))
+        page = re.sub(r"<a [^>]*>", "", p.read_text(encoding="utf-8"))  # links are no assets
+        refs = re.findall(r'(?:src|href)="([^"]+)"', page)
         assert not [r for r in refs if re.match(r"(?:https?:)?//", r)], p
 
 
@@ -136,7 +145,6 @@ def hostile(repo: Path) -> dict:
     ]
     rec["sizes"][0]["extracts"]["worst_rows"][0]["rows"][0]["key"] = [SCRIPT]
     rec["sizes"][0]["extracts"]["a"]["result"]["rows"][0][0] = SCRIPT
-    rec["sizes"][0]["agreement"]["headline"]["reason"] = SCRIPT
     rec["sizes"][0]["outcomes"] = [SCRIPT]
     put_record(repo, rec, snapshot=snap)
     return rec
@@ -152,8 +160,6 @@ def test_escaping_and_no_verdict_words(repo: Path, tmp_path: Path) -> None:
     for p in all_pages(out):
         body = p.read_text(encoding="utf-8")
         assert not BANNED.search(body), (p, BANNED.search(body))
-        # "certified" appears only as NIST certified values
-        assert not re.search(r"certified(?! values)", body, re.I), p
     sub = text(out, "s/777/index.html")
     assert "T &lt;script&gt;alert(1)&lt;/script&gt;" in sub
     assert "D &lt;script&gt;" in sub
@@ -171,13 +177,12 @@ def test_nulls_render(repo: Path, tmp_path: Path) -> None:
         "fixest", sid="888", run="20261217T010000Z-bbbbbb", finished="2026-12-17T01:00:00Z"
     )
     size = rec["sizes"][0]
-    size["agreement"]["headline"].update(digits=None, reason="no_cell_with_digits", with_digits=0)
-    size["speed"]["ci95"] = None
-    size["speed"]["reading"] = None
+    size["agreement"].update(headline=None, tables=[])  # only text or p-values compared
+    size["extracts"]["worst_rows"] = []
     size2 = rec["sizes"][1]
     size2["agreement"]["headline"] = None
+    size2["agreement"]["values"].update(compared=0, identical=0)
     size2["speed"] = None
-    size2["certified"] = None
     rec["sizes"].append(
         {**copy.deepcopy(size2), "size": 1000000, "agreement": None, "alignment": None,
          "outcomes": ["could_not_install"], "extracts": None, "input_check": None}
@@ -186,9 +191,8 @@ def test_nulls_render(repo: Path, tmp_path: Path) -> None:
     put_record(repo, rec)
     out = built(repo, tmp_path)
     page = text(out, "r/20261217T010000Z-bbbbbb/index.html")
-    assert "— (no cell with digits)" in page
-    assert "[no interval]" in page and "A faster" not in page and "B faster" not in page
-    assert "could not install" in page
+    assert "text or p-values only" in page and "not compared" in page
+    assert "not measured" in page and "could not install" in page
     pair = text(out, "pairs/fixest--pyfixest/index.html")
     row = [r for r in pair.split("<tr") if "20261217T010000Z-bbbbbb" in r]
     assert row and all('class="mark">—<' in r for r in row)
@@ -196,23 +200,40 @@ def test_nulls_render(repo: Path, tmp_path: Path) -> None:
     runs = json.loads(text(out, "data/runs.json"))
     r = next(x for x in runs if x["run_id"] == "20261217T010000Z-bbbbbb")
     assert r["cpu_model"] is None and r["sizes"][0]["digits"] is None
-    assert r["sizes"][1]["ratio"] is None and r["sizes"][2]["outcomes"] == ["could_not_install"]
+    assert r["sizes"][1]["per_call_ns"] == {"a": None, "b": None}
+    assert r["sizes"][1]["differ_by_at_most"] == "not compared"
+    assert r["sizes"][2]["compared"] is None and r["sizes"][2]["not_comparable"] is True
+    assert r["sizes"][2]["outcomes"] == ["could_not_install"]
     badge = json.loads(text(out, "badges/fixest--pyfixest.json"))
     assert badge["message"] == (
-        "2/5 sizes ≥ 8 digits · 3 without digits · across 2 submissions · 2026-12-17"
+        "2/5 sizes ≥ 8 digits · 3 without digits · 2 with values not comparable"
+        " · across 2 submissions · 2026-12-17"
     )
 
 
-def test_not_comparable_headline(repo: Path, tmp_path: Path) -> None:
+def test_an_infinite_difference_is_the_largest(repo: Path, tmp_path: Path) -> None:
     rec = variant(
         "fixest", sid="889", run="20261217T020000Z-cccccc", finished="2026-12-17T02:00:00Z"
     )
-    rec["sizes"][0]["agreement"]["headline"].update(cells=10, with_digits=7, not_comparable=3)
-    rec["sizes"][0]["outcomes"] = ["values_not_comparable"]
+    rec["sizes"].pop()
+    size = rec["sizes"][0]
+    size["agreement"]["headline"]["digits"] = "-inf"
+    col = size["agreement"]["tables"][0]["columns"][1]
+    col["worst"], col["cells"]["infinite_difference"] = "-inf", 1
+    worst = next(w for w in size["extracts"]["worst_rows"] if w["column"] == "std_error")
+    worst["rows"][0].update(b="inf", digits="-inf")
     put_record(repo, rec)
-    page = text(built(repo, tmp_path), "r/20261217T020000Z-cccccc/index.html")
-    assert "14.6 digits on 7 of 10 cells; 3 not comparable" in page
-    assert "values not comparable" in page
+    out = built(repo, tmp_path)
+    page = text(out, "r/20261217T020000Z-cccccc/index.html")
+    assert "Inf" in page and "<td>-Inf</td>" in page
+    pair = text(out, "pairs/fixest--pyfixest/index.html")
+    assert re.search(r'<tr data-digits="-Infinity">.*?<td>Inf</td><td class="mark">✗<', pair)
+    run = next(x for x in json.loads(text(out, "data/runs.json")) if x["submission_id"] == "889")
+    assert run["sizes"][0]["digits"] == "-inf" and run["sizes"][0]["differ_by_at_most"] == "Inf"
+    idx = next(x for x in json.loads(text(out, "search-index.json")) if x["url"] == "s/889/")
+    assert idx["latest"] == ["10,000 rows: Inf, 8 of 12 values compared"]
+    badge = json.loads(text(out, "badges/fixest--pyfixest.json"))
+    assert badge["message"].startswith("2/3 sizes ≥ 8 digits · 3 with values not comparable")
 
 
 def test_badge_json_schema(site: Path) -> None:
@@ -220,7 +241,9 @@ def test_badge_json_schema(site: Path) -> None:
     assert set(badge) == {"schemaVersion", "label", "message", "color"}
     assert badge["schemaVersion"] == 1 and badge["color"] == "informational"
     assert badge["label"] == "fixest ↔ pyfixest"
-    assert badge["message"] == "2/2 sizes ≥ 8 digits · across 1 submission · 2026-12-16"
+    assert badge["message"] == (
+        "2/2 sizes ≥ 8 digits · 2 with values not comparable · across 1 submission · 2026-12-16"
+    )
 
 
 def test_pending_hidden(repo: Path, tmp_path: Path) -> None:
@@ -239,28 +262,19 @@ def test_search_index_fields(site: Path) -> None:
     assert len(idx) == 2
     fx = next(e for e in idx if e["title"] == "fixest vs pyfixest")
     assert set(fx) == {
-        "title", "packages", "functions", "url", "latest_digits", "latest_date",
-        "sizes_without_digits", "not_comparable",
+        "title", "packages", "functions", "url", "latest", "latest_date",
     }  # fmt: skip
     assert {"fixest", "pyfixest", "broom"} <= set(fx["packages"])
     assert "feols" in fx["functions"] and "tidy" in fx["functions"]
     assert fx["url"] == f"s/{load('fixest')['submission']['id']}/"
-    digits = [x["agreement"]["headline"]["digits"] for x in load("fixest")["sizes"]]
-    assert fx["latest_digits"] == pytest.approx(min(digits))  # the lowest across sizes
+    assert fx["latest"] == [
+        "10,000 rows: 0.000001%, 8 of 12 values compared",
+        "100,000 rows: 0.000001%, 8 of 12 values compared",
+    ]
+    ols = next(e for e in idx if e is not fx)
+    assert ols["latest"] == ["1,000 rows: 0.000001%"]  # everything was compared
+    assert "e.latest" in text(site, "static/search.js")
     assert fx["latest_date"] == "2026-12-16"
-
-
-def test_single_process_flag(repo: Path, tmp_path: Path) -> None:
-    rec = variant(
-        "fixest", sid="892", run="20261217T050000Z-ffffff", finished="2026-12-17T05:00:00Z"
-    )
-    rec["sizes"][0]["speed"]["protocol"]["ci_basis"] = "rounds"
-    put_record(repo, rec)
-    out = built(repo, tmp_path)
-    page = text(out, "r/20261217T050000Z-ffffff/index.html")
-    assert page.count("[single process]") == 1  # the second size is still pairs-based
-    assert "[single process]" not in text(out, f"r/{load('fixest')['run']['id']}/index.html")
-    assert "[single process]" in text(out, "pairs/fixest--pyfixest/index.html")
 
 
 def test_staleness(repo: Path, tmp_path: Path) -> None:
@@ -345,7 +359,7 @@ def test_escaping_in_page_text(repo: Path, tmp_path: Path) -> None:
 
 def test_rebuild_hides_a_tombstoned_run(repo: Path, tmp_path: Path) -> None:
     out = built(repo, tmp_path)
-    run = load("longley")["run"]["id"]
+    run = load("ols")["run"]["id"]
     assert (out / "r" / run / "index.html").is_file()
     (repo / "tombstones").mkdir()
     (repo / "tombstones" / f"{run}.json").write_text("{}", encoding="utf-8")
@@ -394,32 +408,12 @@ def test_submissions_without_live_run_are_not_exposed(repo: Path, tmp_path: Path
     assert not (out / "packages" / "queuedpkg").exists()
 
 
-def test_partial_summaries_are_disclosed(repo: Path, tmp_path: Path) -> None:
-    rec = variant(
-        "fixest", sid="960", run="20261217T090000Z-444444", finished="2026-12-17T09:00:00Z"
-    )
-    rec["sizes"][0]["agreement"]["headline"].update(digits=None, reason="x", with_digits=0)
-    rec["sizes"][1]["agreement"]["headline"].update(cells=6, with_digits=4, not_comparable=2)
-    put_record(repo, rec)
-    out = built(repo, tmp_path)
-    idx = next(e for e in json.loads(text(out, "search-index.json")) if e["url"] == "s/960/")
-    assert idx["sizes_without_digits"] == 1 and idx["not_comparable"] == 2
-    assert idx["latest_digits"] is not None
-    index = text(out, "index.html")
-    assert "(1 of 2 sizes without digits) (2 not comparable)" in index
-    badge = json.loads(text(out, "badges/fixest--pyfixest.json"))
-    assert badge["message"] == (
-        "3/4 sizes ≥ 8 digits · 1 without digits · 2 not comparable · across 2 submissions"
-        " · 2026-12-17"
-    )
-    assert "sizes without digits" in text(out, "static/search.js")
-
-
 def test_prerelease_is_older_than_its_release() -> None:
     from pyq_registry.site.model import version_key
 
     assert version_key("0.71.0rc1") < version_key("0.71.0")
     assert not version_key("0.71.0") < version_key("0.71.0rc1")
+    assert version_key("9" * 5000) is None  # Python refuses to read so long a number
 
 
 def test_pinned_submissions_get_no_stale_note(tmp_path: Path) -> None:
@@ -460,6 +454,7 @@ def test_malformed_sections_do_not_crash(repo: Path, tmp_path: Path) -> None:
     }
     rec["sizes"][0]["input_check"] = {"differences": [{"side": None, "fields": 3}], "matched": 1}
     rec["sizes"][1]["agreement"]["tables"] = [{"columns": [{"worst": "x"}], "table": []}, 5]
+    rec["sizes"].append({"size": 7, "agreement": {"values": {"compared": "x"}}})
     put_record(repo, rec)
     out = tmp_path / "site"
     report = build(repo, out, site_url=SITE_URL, now=NOW)
@@ -496,16 +491,19 @@ def _with_trigger(rec: dict, trigger: str) -> dict:
 
 
 def test_noise_runs_stay_on_their_own_page(repo: Path, tmp_path: Path) -> None:
-    """M1: the weekly A-vs-A runs are listed on noise/ (date, CPU, ratio, interval) and
+    """M1: the weekly A-vs-A runs are listed on noise/ (date, CPU, both sides' times) and
     appear in no pair, package, badge, search entry or latest-runs list."""
-    rec = variant("longley", sid="noise", run="20261217T042300-linux-0a0a0a",
+    rec = variant("ols", sid="noise", run="20261217T042300-linux-0a0a0a",
                   finished="2026-12-17T04:30:00Z")  # fmt: skip
     _with_trigger(rec, "noise")
-    rec["sizes"][0]["speed"] = {"ratio": 1.02, "ci95": [0.98, 1.05], "reading": None}
+    rec["sizes"][0]["speed"] = {
+        "a": {"per_call_ns": [6.0e6, 6.1e6, 6.2e6]}, "b": {"per_call_ns": [6.1e6, 6.2e6, 6.3e6]}
+    }  # fmt: skip
     put_record(repo, rec)
     out = built(repo, tmp_path)
     noise = text(out, "noise/index.html")
-    assert "2026-12-17" in noise and "1.020" in noise and "[0.980, 1.050]" in noise
+    assert "<td>6.10 ± 0.10 ms</td><td>6.20 ± 0.10 ms</td><td>yes</td>" in noise
+    assert "2026-12-17" in noise
     assert "12th Gen Intel" in noise and "../r/20261217T042300-linux-0a0a0a/" in noise
     assert (out / "r" / "20261217T042300-linux-0a0a0a" / "index.html").is_file()
     assert 'href="../../noise/"' in text(out, "r/20261217T042300-linux-0a0a0a/index.html")
@@ -541,20 +539,6 @@ def test_run_page_says_when_the_wanted_r_did_not_run(repo: Path, tmp_path: Path)
     assert "R &lt;b&gt;" not in page and "R <b>" not in page  # shown only on a fallback
 
 
-def test_run_page_shows_extract_time_beside_the_speed(repo: Path, tmp_path: Path) -> None:
-    rec = variant("fixest", sid="993", run="20261217T140000Z-999997",
-                  finished="2026-12-17T14:00:00Z")  # fmt: skip
-    rec["sizes"][0]["sides"]["a"]["extract_ns"] = [2_000_000, 3_000_000]
-    rec["sizes"][0]["sides"]["b"]["extract_ns"] = []
-    put_record(repo, rec)
-    out = built(repo, tmp_path)
-    page = text(out, "r/20261217T140000Z-999997/index.html")
-    assert "extract(result), not part of the speed ratio: A 2.5 ms (first call)" in page
-    assert "B none" in page
-    plain = text(out, "r/" + load("fixest")["run"]["id"] + "/index.html")
-    assert "extract(result)" not in plain
-
-
 def test_malformed_extract_times_and_warnings_never_break_the_build(repo: Path, tmp_path: Path):
     # runners upload records, and a side's own code can write to the harness's stdout
     bad_ns = [[10**400], ["x"], [-5], [True], "x", {"a": 1}]
@@ -568,19 +552,7 @@ def test_malformed_extract_times_and_warnings_never_break_the_build(repo: Path, 
         put_record(repo, rec)
     out = built(repo, tmp_path)
     for i in range(len(bad_ns)):
-        page = text(out, f"r/20261217T14{i}000Z-99999{i}/index.html")
-        assert "extract(result)" not in page and "<h4>Warnings</h4>" not in page
-
-
-def test_speed_is_flagged_where_extract_outweighs_the_call(repo: Path, tmp_path: Path) -> None:
-    rec = variant("fixest", sid="989", run="20261217T142000Z-999994",
-                  finished="2026-12-17T14:20:00Z")  # fmt: skip
-    rec["sizes"][0]["outcomes"] = [*rec["sizes"][0]["outcomes"], "extract_outweighs_call"]
-    rec["sizes"][0]["sides"]["b"]["extract_outweighs_call"] = True
-    put_record(repo, rec)
-    out = built(repo, tmp_path)
-    for page in ("s/989/index.html", "r/20261217T142000Z-999994/index.html"):
-        assert "[extract outweighs call: B]" in text(out, page), page
+        assert "<h4>Warnings</h4>" not in text(out, f"r/20261217T14{i}000Z-99999{i}/index.html")
 
 
 def test_finite_rejects_numbers_too_large_for_a_float() -> None:
@@ -665,11 +637,11 @@ def test_a_python_sides_frame_library_is_not_its_subject() -> None:
 
 
 def test_digits_never_read_negative_zero() -> None:
-    from pyq_registry.site.model import headline_text, one_decimal
+    from pyq_registry.site.model import one_decimal
 
     assert one_decimal(-0.03) == "0.0" and one_decimal(-0.2) == "-0.2"
     assert one_decimal(14.56) == "14.6"
-    assert headline_text({"digits": -0.03}) == "0.0 digits"
+    assert one_decimal(float("-inf")) == "-Inf"
 
 
 def test_run_page_lists_the_sides_warnings(repo: Path, tmp_path: Path) -> None:

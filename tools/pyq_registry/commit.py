@@ -21,17 +21,15 @@ points at a missing manifest.
 from __future__ import annotations
 
 import json
-import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pyquivalent.envs.common import env_hash
-from pyquivalent.summary import READING_TEXT, STATUS_TEXT
-from pyquivalent.summary import _speed as speed_text  # engine has no public name yet
+from pyquivalent.summary import format_summary
 
-from .comments import code, esc
+from .comments import code_block, esc
 from .config import RegistryConfig
 from .runflow import check_tree
 from .schedule import publish_decision
@@ -116,9 +114,7 @@ def _create(path: Path, data: bytes) -> bool:
 
 
 def _holds_hash(path: Path, hex_part: str) -> bool:
-    """Whether the manifest already at ``path`` hashes to ``hex_part``. Honest runs on other
-    machines differ in volatile fields (executable paths, cache key) under one hash, so an
-    existing file with the right hash counts as present and the first one is kept."""
+    """Whether the manifest already at ``path`` hashes to ``hex_part``."""
     try:
         manifest = parse_json(path.read_text(encoding="utf-8"))
         return isinstance(manifest, dict) and env_hash(manifest) == f"sha256:{hex_part}"
@@ -290,114 +286,18 @@ def place(
 # ---------------------------------------------------------------- the status comment
 
 
-_BIG = 10**12
-
-
-def _num(v: object, fmt: str) -> str | None:
-    """``v`` formatted by ``fmt`` if it is a finite, sane number, else None."""
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        return None
-    if isinstance(v, float) and not math.isfinite(v):
-        return None
-    return fmt.format(v) if abs(v) < _BIG else None
-
-
-def _rows(n: object) -> str:
-    return f"{_num(n, '{:,}') or '?'} rows"
-
-
-def _headline(agreement: Any) -> str:
-    head = agreement.get("headline") if isinstance(agreement, dict) else None
-    if not isinstance(head, dict):
-        return "not compared"
-    if head.get("digits") is None:
-        return "no cell with digits"
-    where = [code(head.get("column"), 60)]
-    key = head.get("key")
-    if isinstance(key, list) and key:
-        where.append("at " + code(", ".join(str(k) for k in key[:10]), 60))
-    text = f"{_num(head.get('digits'), '{:.1f}') or '?'} digits ({'; '.join(where)})"
-    missing = head.get("not_comparable")
-    if isinstance(missing, int) and not isinstance(missing, bool) and missing:
-        text += f"; {_num(missing, '{:,}') or '?'} not comparable"
-    return text
-
-
-def _speed(speed: Any) -> str:
-    """The engine's wording for a speed result, after the record's numbers and reading are
-    checked: anything not finite or not a known reading is shown as ``?`` or in a code span."""
-    if not isinstance(speed, dict):
-        return "not measured"
-    clean = dict(speed)
-    ci = speed.get("ci95")
-    if ci is not None:
-        ok = isinstance(ci, list) and len(ci) == 2 and all(_num(v, "{}") for v in ci)
-        clean["ci95"] = ci if ok else None
-        if not ok:
-            return "?"
-    if speed.get("ratio") is not None and _num(speed["ratio"], "{}") is None:
-        return "?"
-    reading = speed.get("reading")
-    if reading is not None and reading not in READING_TEXT:
-        clean["reading"] = code(reading, 40)
-    proto = speed.get("protocol")
-    clean["protocol"] = {"ci_basis": proto.get("ci_basis")} if isinstance(proto, dict) else None
-    return speed_text(clean)
-
-
-def _outcomes(outcomes: Any) -> str:
-    names = (
-        [
-            o.replace("_", " ")
-            for o in outcomes
-            if isinstance(o, str) and len(o) <= 60 and o.replace("_", "").isalnum() and o.islower()
-        ]
-        if isinstance(outcomes, list)
-        else []
-    )
-    return ", ".join(f"`{n}`" for n in names) if names else "none"
-
-
-def _size_line(size: Any) -> str:
-    if not isinstance(size, dict):
-        return "- (size not shown)"
-    sides = size.get("sides") if isinstance(size.get("sides"), dict) else {}
-    notes = []
-    for x in ("a", "b"):
-        side = sides.get(x)
-        status = side.get("status") if isinstance(side, dict) else None
-        if status not in (None, "ok"):
-            known = status if isinstance(status, str) and status in STATUS_TEXT else None
-            notes.append(f"side {x.upper()}: {STATUS_TEXT[known] if known else 'unknown status'}")
-    parts = [
-        f"**{_rows(size.get('size'))}:** {_headline(size.get('agreement'))}",
-        f"speed {_speed(size.get('speed'))}",
-        *notes,
-        f"outcomes: {_outcomes(size.get('outcomes'))}",
-    ]
-    return "- " + "; ".join(parts)
+REPORT_MAX = 15_000  # characters: three operating systems' reports fit in one comment
 
 
 def status_comment(record: dict[str, Any]) -> str:
-    """The results summary for the submission's issue, as Markdown for the results block.
-
-    Per size: the headline digits and their column, the speed ratio with its interval and
-    reading (``[single process]`` when the interval comes from one process), and the
-    outcomes. It reports degrees and facts and gives no verdict. Text from the record is
-    escaped and shown in code spans, numbers that are not finite or are huge show as ``?``,
-    and a size that cannot be summarised shows as such: this does not raise. The link keeps
-    a ``{site_url}`` placeholder for the caller to fill in.
+    """The results for the submission's issue: the report ``pyquivalent run`` prints, as a
+    Markdown code block. A record that cannot be summarised (its content is untrusted) says
+    so: this does not raise. The link keeps a ``{site_url}`` placeholder for the caller to
+    fill in.
     """
     try:
         sid = esc(record["submission"]["id"], 60)
-        sizes = record.get("sizes") or []
-        lines = ["**Results**", ""]
-        for size in sizes[:50]:
-            try:
-                lines.append(_size_line(size))
-            except Exception:  # a hostile shape must not stop the commit
-                lines.append("- (size could not be summarised)")
-        lines += ["", f"Full record: {{site_url}}/s/{sid}/"]
+        report = code_block(format_summary(record), REPORT_MAX)
     except Exception:
-        return "**Results**\n\nThe results could not be summarised.\n"
-    return "\n".join(lines) + "\n"
+        return "The results could not be summarised.\n"
+    return f"{report}\n\nFull record: {{site_url}}/s/{sid}/\n"

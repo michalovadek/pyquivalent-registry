@@ -34,7 +34,7 @@ def test_parse_hostile_bodies():
     assert "### not a header" in f["a_code"]
     assert "# ### Side B code" in f["a_code"]
     assert f["a_language"] == "python"
-    assert f["data"] == "nist/longley"
+    assert f["data"] == "cross_section/v1"
     assert f["sizes"] == ""
     assert f["advanced"] == ""
     assert "Side B code is empty" in parsed.problems
@@ -96,12 +96,12 @@ def test_to_submission_valid():
     assert sub.os == ("linux",)
 
 
-def test_dataset_data_and_defaults():
-    text = body("valid.md").replace("panel/v1", "nist/longley")
+def test_sizes_default_to_the_engines():
+    text = body("valid.md").replace("- [x]", "- [ ]")
     sub, problems = issue.to_submission(issue.parse_issue_body(text), title="t")
     assert problems == []
     assert sub is not None
-    assert sub.data.source == "nist/longley"
+    assert sub.data.sizes == (10_000,) and sub.os == ("linux",)
 
 
 def test_advanced_toml_merged():
@@ -232,7 +232,7 @@ def test_config_override_and_unknown_key(tmp_path):
 
 
 def test_unknown_and_duplicate_sections():
-    text = body("valid.md") + "\n### Extra\n\nhi\n\n### Data\n\nnist/filip\n"
+    text = body("valid.md") + "\n### Extra\n\nhi\n\n### Data\n\ncross_section/v1\n"
     parsed = issue.parse_issue_body(text)
     assert "unexpected section 'Extra'" in parsed.problems
     assert "section 'Data' appears more than once" in parsed.problems
@@ -275,6 +275,7 @@ REJECTED = [
     ("colour = 1", "`colour`", "not a recognised"),
     ("[a]\nwidgets = 1", "`[a].widgets`", "not a recognised"),
     ("[data]\nwidgets = 1", "`[data].widgets`", "not a recognised"),
+    ('[data]\ndataset = "nist/longley"', "`[data].dataset`", "not a recognised"),
     ("a = 1", "`[a]`", "must be a table"),
 ]
 
@@ -293,7 +294,6 @@ ALLOWED = [
     ("[data]\nseed = 5\nsizes = [1000]", lambda s: s.data.seed == 5 and s.data.sizes == (1000,)),
     ("[data.params]\nperiods = 4", lambda s: s.data.params == {"periods": 4}),
     ('[data]\ngenerator = "cross_section/v1"', lambda s: s.data.source == "cross_section/v1"),
-    ('[data]\ndataset = "nist/longley"', lambda s: s.data.source == "nist/longley"),
     (
         '[data]\ncsv = "https://example.org/a.csv"',
         lambda s: s.data.source == "https://example.org/a.csv" and s.data.kind == "csv",

@@ -16,10 +16,12 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import warnings
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from pyquivalent import summary
 from pyquivalent.submission import ref_pinned
 
 from ..state import CURRENT_TRIGGERS as _REGISTRY_CURRENT
@@ -27,6 +29,7 @@ from ..state import CURRENT_TRIGGERS as _REGISTRY_CURRENT
 CURRENT_TRIGGERS = (*_REGISTRY_CURRENT, "local")
 LANGUAGES = {"r": "R", "python": "Python"}
 DEFAULT_THRESHOLD = 8
+DASH = "—"
 _SLUG_BAD = re.compile(r"[^A-Za-z0-9._-]+")
 _FUNC_R = re.compile(r"\b[A-Za-z][\w.]*::([A-Za-z.][\w.]*)\s*\(")
 _FUNC_PY = re.compile(r"\b[A-Za-z_]\w*\.([A-Za-z_]\w*)\s*\(")
@@ -271,9 +274,10 @@ _BASE = re.compile(r"\d+(?:[.\-]\d+)*")
 
 def version_key(v: str | None) -> tuple[tuple[int, ...], int] | None:
     """Comparable key: the numeric release, then 0 for a pre-release (``1.0rc1``) and 1 for the
-    release itself, so a pre-release sorts below the release it precedes."""
+    release itself, so a pre-release sorts below the release it precedes. None for what is
+    no version, such as a text too long for one."""
     base = _BASE.match((v or "").lstrip("vV"))
-    if base is None:
+    if base is None or len(base.group(0)) > 100:
         return None
     nums = tuple(int(n) for n in re.findall(r"\d+", base.group(0)))
     return nums, 0 if _PRE.search(v or "") else 1
@@ -290,111 +294,60 @@ def pinned_names(side: dict[str, Any]) -> set[str]:
     }
 
 
-def digits_summary(sizes: list[dict[str, Any]]) -> tuple[float | None, int, int]:
-    """Lowest headline digits, the number of sizes without digits, and the not-comparable
-    cells in the headlines."""
-    ds = [d for s in sizes if (d := size_digits(s)) is not None]
-    nc = sum(count((headline(s) or {}).get("not_comparable")) or 0 for s in sizes)
-    return (min(ds) if ds else None), len(sizes) - len(ds), nc
-
-
-def summary_notes(without: int, total: int, nc: int) -> str:
-    out = ""
-    if without:
-        out += f" ({without} of {total} sizes without digits)"
-    if nc:
-        out += f" ({nc} not comparable)"
-    return out
-
-
 def headline(size: dict[str, Any]) -> dict[str, Any] | None:
     agr = size.get("agreement")
     h = agr.get("headline") if isinstance(agr, dict) else None
     return h if isinstance(h, dict) else None
 
 
+def digits_of(x: object) -> float | None:
+    """Digits of agreement as a record has them: a number, or "-inf" (JSON has no infinity)."""
+    return -math.inf if x == "-inf" else finite(x)
+
+
 def size_digits(size: dict[str, Any]) -> float | None:
     h = headline(size)
-    return finite(h.get("digits")) if h else None
+    return digits_of(h.get("digits")) if h else None
 
 
 def one_decimal(x: float) -> str:
     """``x`` to one decimal; a hair below 0 reads "0.0", not "-0.0"."""
-    return f"{round(x, 1) + 0.0:.1f}"
+    return "-Inf" if x == -math.inf else f"{round(x, 1) + 0.0:.1f}"
 
 
-def headline_text(h: dict[str, Any] | None) -> str:
-    """``N digits on k of m cells; j not comparable``, or an em dash (with the reason)."""
-    if not isinstance(h, dict):
-        return "—"
-    d = finite(h.get("digits"))
-    if d is None:
-        reason = h.get("reason")
-        return f"— ({str(reason).replace('_', ' ')})" if reason else "—"
-    text = f"{one_decimal(d)} digits"
-    k, m, nc = count(h.get("with_digits")), count(h.get("cells")), count(h.get("not_comparable"))
-    if k is not None and m is not None:
-        text += f" on {k} of {m} cells"
-    if nc:
-        text += f"; {nc} not comparable"
-    return text
+@dataclass(frozen=True)
+class Cells:
+    """One size as the report's table shows it, in the engine's words."""
+
+    size: str = DASH
+    difference: str = DASH
+    a: str = DASH  # median time per call ± half the interquartile range
+    b: str = DASH
+    compared: str = DASH
+    marked: bool = False  # something could not be compared, a side failed or inputs differed
+
+    @property
+    def line(self) -> str:
+        """The size on one line: how much its values differ and, if it is marked, how many
+        were compared."""
+        text = f"{self.size}: {self.difference}"
+        if self.marked and self.compared not in (DASH, "-"):
+            text += f", {self.compared} values compared"
+        return text
 
 
-def coverage(size: dict[str, Any]) -> tuple[int, int] | None:
-    """Rows compared (aligned) and rows seen on either side, over all tables."""
-    al = size.get("alignment")
-    tables = al.get("tables") if isinstance(al, dict) else None
-    if not isinstance(tables, list) or not tables:
-        return None
-    k = m = 0
-    for t in tables:
-        if not isinstance(t, dict):
-            continue
-        both = count(t.get("aligned_rows")) or 0
-        k += both
-        m += both + (count(t.get("rows_only_a")) or 0) + (count(t.get("rows_only_b")) or 0)
-    return k, m
-
-
-def coverage_text(size: dict[str, Any]) -> str:
-    c = coverage(size)
-    return "—" if c is None else f"{c[0]} of {c[1]} rows compared"
-
-
-READING_TEXT = {
-    "a_faster": "A faster",
-    "b_faster": "B faster",
-    "indistinguishable": "indistinguishable",
-}
-
-
-def ci95(speed: dict[str, Any]) -> tuple[float | None, float | None]:
-    """The speed interval's two ends, each None unless a finite number."""
-    ci = speed.get("ci95")
-    return (finite(ci[0]), finite(ci[1])) if isinstance(ci, list) and len(ci) == 2 else (None, None)
-
-
-def speed_text(speed: object) -> str:
-    """``B/A r [lo, hi] reading``; no reading word when the record has none."""
-    if not isinstance(speed, dict):
-        return "—"
-    r = finite(speed.get("ratio"))
-    if r is None:
-        return "—"
-    text = f"B/A {r:.3f}"
-    lo, hi = ci95(speed)
-    if lo is None or hi is None:
-        return text + " [no interval]"
-    text += f" [{lo:.3f}, {hi:.3f}]"
-    reading = speed.get("reading")
-    if isinstance(reading, str) and reading:
-        text += " " + READING_TEXT.get(reading, reading.replace("_", " "))
-    return text
-
-
-def single_process(speed: object) -> bool:
-    proto = speed.get("protocol") if isinstance(speed, dict) else None
-    return isinstance(proto, dict) and proto.get("ci_basis") == "rounds"
+def cells(size: dict[str, Any]) -> Cells:
+    """``size``'s cells. The record is untrusted: one the engine cannot read gives dashes,
+    with a warning."""
+    n = count(size.get("size"))
+    label = f"{n:,} rows" if n is not None else DASH
+    try:
+        a, b = summary.times(size.get("speed")) if size.get("speed") else (DASH, DASH)
+        return Cells(label, summary.difference(size), a, b, summary.compared(size),
+                     summary.marked(size))  # fmt: skip
+    except Exception as ex:  # noqa: BLE001 - untrusted record content
+        warnings.warn(f"skipped the values of a size: {ex!r}", stacklevel=2)
+        return Cells(label)
 
 
 def function_names(code: str) -> list[str]:

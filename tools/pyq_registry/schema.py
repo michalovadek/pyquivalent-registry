@@ -1,4 +1,4 @@
-"""Validation of an engine run record (``pyquivalent.record``, record version 1).
+"""Validation of an engine run record (``pyquivalent.record``, record version 2).
 
 The registry commits what a runner uploaded, so nothing in a record is trusted: it is parsed
 strictly (no ``NaN``/``Infinity`` tokens), checked for the keys and types the contract names,
@@ -29,6 +29,8 @@ EXTRACT_MAX_ROWS = Limits().extract_max_rows
 EXTRACT_MAX_BYTES = Limits().extract_max_bytes  # of compact JSON, as the engine measures
 MAX_PROBLEMS = 20
 MAX_NS_VALUES = 4096  # extract_ns: one per process, or one per warm sample event
+MAX_ROUNDS = 100_000  # per_call_ns: one per timed round
+VALUE_COUNTS = ("compared", "on_a", "on_b", "identical")
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # no dots: <run-id>.meta.json must not collide
 ENV_HASH = re.compile(r"sha256:([0-9a-f]{64})")
@@ -58,6 +60,15 @@ def safe_id(value: object) -> bool:
     return isinstance(value, str) and len(value) <= MAX_ID and SAFE_ID.fullmatch(value) is not None
 
 
+def _encodable(text: str) -> bool:
+    """Whether ``text`` can be written as UTF-8. JSON can hold half of a surrogate pair."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _walk(obj: Any, path: str, problems: list[str], depth: int = 0) -> None:
     """Cap string and key lengths and nesting, and refuse non-finite floats (``1e999``)."""
     if len(problems) >= MAX_PROBLEMS:
@@ -67,13 +78,15 @@ def _walk(obj: Any, path: str, problems: list[str], depth: int = 0) -> None:
     elif isinstance(obj, str):
         if len(obj) > MAX_STRING:
             problems.append(f"{path}: string of {len(obj)} characters (limit {MAX_STRING})")
+        elif not _encodable(obj):
+            problems.append(f"{path}: text that is not valid Unicode")
     elif isinstance(obj, float):
         if not math.isfinite(obj):
             problems.append(f"{path}: non-finite number")
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            if not isinstance(k, str) or len(k) > MAX_KEY:
-                problems.append(f"{path}: key is not a string of at most {MAX_KEY} characters")
+            if not isinstance(k, str) or len(k) > MAX_KEY or not _encodable(k):
+                problems.append(f"{path}: key is not a text of at most {MAX_KEY} characters")
                 continue
             _walk(v, f"{path}.{k}", problems, depth + 1)
     elif isinstance(obj, list):
@@ -85,6 +98,10 @@ def _walk(obj: Any, path: str, problems: list[str], depth: int = 0) -> None:
 
 def _is_int(v: object) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_number(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def _text(problems: list[str], obj: dict, key: str, path: str, *, limit: int) -> None:
@@ -104,7 +121,7 @@ def _obj(problems: list[str], parent: dict, key: str, path: str) -> dict | None:
 
 
 def _check_ns_list(problems: list[str], path: str, v: Any) -> None:
-    """A list of nanosecond counts (absent in older records): whole numbers in [0, 2**63).
+    """A list of nanosecond counts (or none): whole numbers in [0, 2**63).
     These come from the harness's stdout, which a side's own code can write to."""
     if v is None:
         return
@@ -116,7 +133,7 @@ def _check_ns_list(problems: list[str], path: str, v: Any) -> None:
 
 
 def _check_warnings(problems: list[str], path: str, side: dict) -> None:
-    """A side's warnings (absent in older records): at most MAX_WARNINGS non-empty
+    """A side's warnings (or none): at most MAX_WARNINGS non-empty
     strings of at most WARNING_CHARS, and a boolean ``warnings_capped``. They come from
     the harness's stdout, which a side's own code can write to."""
     v = side.get("warnings")
@@ -134,6 +151,30 @@ def _check_warnings(problems: list[str], path: str, side: dict) -> None:
         problems.append(f"{path}.warnings_capped: must be true or false")
 
 
+def _check_times(problems: list[str], path: str, v: Any) -> None:
+    """The times per call: a list of numbers from 0 to 2**63, one per timed round."""
+    ok = isinstance(v, list) and len(v) <= MAX_ROUNDS
+    if not ok or not all(_is_number(t) and 0 <= t < 2**63 for t in v):
+        problems.append(f"{path}: must be a list of at most {MAX_ROUNDS} numbers from 0 to 2**63")
+
+
+def _check_agreement(problems: list[str], path: str, agreement: dict) -> None:
+    """What the badges, the search index and ``runs.json`` read: the headline's digits and
+    the numbers of values."""
+    head = agreement.get("headline")
+    if head is not None:
+        digits = head.get("digits") if isinstance(head, dict) else None
+        if digits != "-inf" and not _is_number(digits):
+            problems.append(f'{path}.headline: must be null or have digits, a number or "-inf"')
+    values = agreement.get("values")
+    if not isinstance(values, dict) or not all(
+        _is_int(values.get(k)) and 0 <= values[k] < 2**63 for k in VALUE_COUNTS
+    ):
+        problems.append(f"{path}.values: must have the counts {', '.join(VALUE_COUNTS)}")
+    if not isinstance(agreement.get("not_comparable"), list):
+        problems.append(f"{path}.not_comparable: must be a list")
+
+
 def _check_size(problems: list[str], size: Any, i: int, max_rows: int | None) -> None:
     path = f"sizes[{i}]"
     if not isinstance(size, dict):
@@ -147,7 +188,7 @@ def _check_size(problems: list[str], size: Any, i: int, max_rows: int | None) ->
     outcomes = size.get("outcomes")
     if not isinstance(outcomes, list) or not all(isinstance(o, str) for o in outcomes):
         problems.append(f"{path}.outcomes: must be a list of strings")
-    for key in ("agreement", "speed", "data", "alignment", "input_check", "certified"):
+    for key in ("agreement", "speed", "data", "alignment", "input_check"):
         v = size.get(key)
         if v is not None and not isinstance(v, dict):
             problems.append(f"{path}.{key}: must be an object or null")
@@ -168,22 +209,15 @@ def _check_size(problems: list[str], size: Any, i: int, max_rows: int | None) ->
             _check_warnings(problems, f"{path}.sides.{x}", side)
     speed = size.get("speed")
     if isinstance(speed, dict):
-        ci = speed.get("ci95")
-        if ci is not None and not (
-            isinstance(ci, list) and len(ci) == 2 and all(isinstance(v, (int, float)) for v in ci)
-        ):
-            problems.append(f"{path}.speed.ci95: must be null or two numbers")
-        ratio = speed.get("ratio")
-        if ratio is not None and (isinstance(ratio, bool) or not isinstance(ratio, (int, float))):
-            problems.append(f"{path}.speed.ratio: must be a number or null")
         for x in ("a", "b"):
             sx = speed.get(x)
             if isinstance(sx, dict):
                 _check_ns_list(problems, f"{path}.speed.{x}.extract_ns", sx.get("extract_ns"))
-    agreement = size.get("agreement")
-    head = agreement.get("headline") if isinstance(agreement, dict) else None
-    if head is not None and not isinstance(head, dict):
-        problems.append(f"{path}.agreement.headline: must be an object or null")
+                _check_times(problems, f"{path}.speed.{x}.per_call_ns", sx.get("per_call_ns"))
+            elif sx is not None:
+                problems.append(f"{path}.speed.{x}: must be an object or null")
+    if isinstance(size.get("agreement"), dict):
+        _check_agreement(problems, f"{path}.agreement", size["agreement"])
     extracts = size.get("extracts")
     if isinstance(extracts, dict):
         for x, tables in extracts.items():
@@ -253,8 +287,11 @@ def validate_record(obj: object, *, max_rows: int | None = None) -> list[str]:
     sides = _obj(problems, obj, "sides", "record")
     if sides is not None:
         for x in ("a", "b"):
-            if not isinstance(sides.get(x), dict):
+            side = sides.get(x)
+            if not isinstance(side, dict):
                 problems.append(f"sides.{x}: must be an object")
+            elif not isinstance(side.get("resolved") or [], list):
+                problems.append(f"sides.{x}.resolved: must be a list or null")
 
     envs = _obj(problems, obj, "envs", "record")
     if envs is not None:

@@ -139,7 +139,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pyquivalent", git = "https://github.com/michalovadek/pyquivalent?tag=v0.2.0" },
+    { name = "pyquivalent", git = "https://github.com/michalovadek/pyquivalent?tag=v0.3.0" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 
@@ -153,8 +153,8 @@ dev = [
 
 [[package]]
 name = "pyquivalent"
-version = "0.2.0"
-source = { git = "https://github.com/michalovadek/pyquivalent?tag=v0.2.0#a65d08ac6178ccabe7aa97c38c1ba098de93c6ae" }
+version = "0.3.0"
+source = { git = "https://github.com/michalovadek/pyquivalent?tag=v0.3.0#9ba1a0d8e6c1bcdb4c82b579a918511417274ebe" }
 dependencies = [
     { name = "numpy" },
 ]

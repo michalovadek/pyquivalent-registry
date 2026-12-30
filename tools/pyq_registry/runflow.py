@@ -29,6 +29,7 @@ from .state import utc
 
 TRIGGERS = ("new", "rerun", "retry", "rotation", "noise")
 OSES = ("linux", "windows", "macos")
+OS_TEXT = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
 # Linux runs every process of a side as a systemd unit of its own user (the engine's
 # --sandbox systemd); macOS and Windows runners have one user for everything, and their
 # records say so.
@@ -254,27 +255,20 @@ def check_tree(root: Path, limit: int) -> tuple[int, list[str]]:
     return total, problems
 
 
-def results_md(
-    os_name: str,
-    run_id: str,
-    published: bool,
-    comment: str,
-    site_url: str,
-    *,
-    trigger: str = "",
-) -> str:
-    """The status comment section of one finished run (``comment`` is ``PlaceResult.comment``,
-    already escaped; its ``{site_url}`` placeholder is filled in here), naming the trigger."""
-    head = f"**{os_name}** · run `{esc(run_id, 100)}`"
-    if trigger in TRIGGERS:
-        head += f" · trigger `{trigger}`"
-    lines = [head]
+def results_md(os_name: str, published: bool, comment: str, site_url: str) -> str:
+    """The status comment section of one finished run. ``comment`` is
+    ``PlaceResult.comment``, safe as it is; its ``{site_url}`` placeholder is filled in
+    here. The report in it names the run and its trigger."""
+    lines = [f"**{OS_TEXT[os_name]}**", ""]
     if not published:
-        lines.append(
+        lines += [
             "Held back: this run could not install or fetch its sources. It is tried again "
-            "on a later day and published only if the same happens then."
-        )
-    lines += ["", comment.replace("{site_url}", site_url.rstrip("/")).strip("\n")]
+            "on a later day and published only if the same happens then.",
+            "",
+        ]
+    # only the last placeholder is ours: the report before it may hold the same text
+    url = site_url.rstrip("/")
+    lines.append(url.join(comment.rsplit("{site_url}", 1)).strip("\n"))
     return "\n".join(lines)
 
 

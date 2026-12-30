@@ -115,7 +115,7 @@ def test_edit_after_acceptance_ignored(tmp_path):
     gh = setup(issue)
     assert go(gh, issue, tmp_path).status == "accepted"
     snap = (tmp_path / "submissions" / "8.json").read_text(encoding="utf-8")
-    gh.issues[8]["body"] = body().replace("panel/v1", "nist/longley")
+    gh.issues[8]["body"] = body().replace("panel/v1", "cross_section/v1")
     gh.labels[8] = {"pyq:submission", "pyq:done"}
     before = gh.comments[8][0]["body"]
     res = go(gh, gh.issues[8], tmp_path)

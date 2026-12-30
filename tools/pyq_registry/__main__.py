@@ -625,9 +625,8 @@ def _commit_apply(ctx: Ctx) -> int:
         labels = label_names(gh.get_issue(n))  # labels before comments: see below
         bots = ctx.bot_comments(n)
         md = runflow.results_md(
-            os_name, str(doc["run_id"]), bool(doc["published"]), str(doc["comment"]),
-            runflow.site_url(ctx.env), trigger=str(doc.get("trigger") or ""),
-        )  # fmt: skip
+            os_name, bool(doc["published"]), str(doc["comment"]), runflow.site_url(ctx.env)
+        )
         status = next((c for c in bots if comments.MARKER in str(c.get("body", ""))), None)
         if status is not None:
             body = comments.with_os_results(status["body"], os_name, md)

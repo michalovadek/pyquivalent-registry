@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pyquivalent.data import DATASETS
 from pyquivalent.submission import VERSION, Submission, SubmissionError, parse_submission
 
 from . import config
@@ -187,7 +186,7 @@ def _sizes(value: str) -> list[int]:
 _FORM_ONLY = "set this in the form, not in Advanced"
 _SIDE_ALLOWED = ("packages", "threads", "frame", "stochastic", "seed", "subject")
 _SIDE_FORM = ("language", "code")
-_DATA_ALLOWED = ("params", "seed", "sizes", "generator", "dataset")
+_DATA_ALLOWED = ("params", "seed", "sizes", "generator")
 _TOP_ALLOWED = ("description", "variation_of", "a", "b", "data", "compare")
 
 
@@ -308,8 +307,8 @@ def _merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     for key, value in extra.items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
             merged = dict(out[key])
-            if key == "data" and any(k in value for k in ("generator", "dataset", "csv")):
-                for k in ("generator", "dataset", "csv", "script"):
+            if key == "data" and any(k in value for k in ("generator", "csv")):
+                for k in ("generator", "csv"):
                     merged.pop(k, None)  # an explicit source replaces the dropdown choice
             merged.update(value)
             out[key] = merged
@@ -323,9 +322,9 @@ def to_submission(parsed: ParsedIssue, *, title: str) -> tuple[Submission | None
     if parsed.problems:
         return None, list(parsed.problems)
     f = parsed.fields
-    data: dict[str, Any] = {("dataset" if f["data"] in DATASETS else "generator"): f["data"]}
+    data: dict[str, Any] = {"generator": f["data"]}
     sizes = _sizes(f.get("sizes", ""))
-    if sizes and "dataset" not in data:
+    if sizes:
         data["sizes"] = sizes
     raw: dict[str, Any] = {
         "title": title,

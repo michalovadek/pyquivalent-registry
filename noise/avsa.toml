@@ -1,8 +1,8 @@
-# The weekly noise check (noise.yml): the same code on both sides, so any speed difference
-# is measurement noise. An interval that excludes 1 in at least 2 of the last 4 runs opens a
-# pyq:health issue (pyq_registry noise-report). Runs on Linux only, through run.yml.
+# The weekly noise check (noise.yml): the same code on both sides, so their times differ only
+# by noise. If the ranges given by ± do not overlap in at least 2 of the last 4 runs, a
+# pyq:health issue is opened (pyq_registry noise-report). Runs on Linux only, through run.yml.
 title = "Noise check: numpy lstsq against itself"
-description = "A-vs-A: identical Python sides measure the noise of the speed protocol."
+description = "A-vs-A: identical Python sides show how noisy the times are."
 os = ["linux"]
 
 [a]

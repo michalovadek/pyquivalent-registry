@@ -3,7 +3,6 @@ per_side_minutes = 15
 per_job_minutes = 60
 max_rows = 1_000_000
 max_rows_macos = 100_000
-max_output_mb = 50
 # the runner's raw artifact (data, outputs of both sides for every pair and size, logs)
 max_raw_artifact_mb = 2000
 submissions_per_day = 5

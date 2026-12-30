@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
-from pyq_registry import comments, commit, schema
+from pyq_registry import comments, commit, schedule, schema
 from pyq_registry.commit import PlaceResult, place, status_comment
 from pyq_registry.config import load
 from pyq_registry.state import load_history, pending_path
 from pyquivalent.frame import Frame
 from pyquivalent.record import extract_tables
+from pyquivalent.summary import format_summary
 
 FIXTURES = Path(__file__).parent / "fixtures" / "records"
 CFG = load()
@@ -58,7 +60,7 @@ def env_path(repo: Path, env_hash: str) -> Path:
 # ------------------------------------------------------------------ schema
 
 
-@pytest.mark.parametrize("name", ["fixest", "longley"])
+@pytest.mark.parametrize("name", ["fixest", "ols"])
 def test_fixture_records_are_valid(name):
     assert schema.validate_record(record_of(name)) == []
 
@@ -66,7 +68,7 @@ def test_fixture_records_are_valid(name):
 def test_rejects_nan_tokens(tmp_path):
     text = (FIXTURES / "fixest" / "record.json").read_text(encoding="utf-8")
     for token in ("NaN", "Infinity", "-Infinity"):
-        bad = text.replace('"ratio":1.0432648170312833', f'"ratio":{token}', 1)
+        bad = text.replace('"digits":14.603398322821917', f'"digits":{token}', 1)
         assert bad != text
         with pytest.raises(ValueError, match="not allowed"):
             schema.parse_json(bad)
@@ -80,13 +82,13 @@ def test_rejects_nan_tokens(tmp_path):
 
 def test_rejects_overflowing_number():
     rec = record_of()
-    rec["sizes"][0]["speed"]["ratio"] = float("inf")
+    rec["sizes"][0]["agreement"]["headline"]["digits"] = float("inf")
     assert any("non-finite" in p for p in schema.validate_record(rec))
     assert schema.parse_json('{"a": 1e999}')["a"] == float("inf")  # parses; the walk refuses it
 
 
-@pytest.mark.parametrize("version", [2, 0, "1", True, None])
-def test_requires_record_version_1(version):
+@pytest.mark.parametrize("version", [1, 3, "2", True, None])
+def test_requires_record_version_2(version):
     rec = record_of()
     rec["record_version"] = version
     assert any("record_version" in p for p in schema.validate_record(rec))
@@ -120,6 +122,45 @@ def test_extract_times_must_be_plausible(bad):
     rec["sizes"][0]["sides"]["a"]["extract_ns"] = [0, 2_000_000]
     rec["sizes"][0]["speed"]["a"]["extract_ns"] = []
     assert schema.validate_record(rec) == []
+
+
+@pytest.mark.parametrize("bad", [None, [10**400], [-5], ["x"], [True], "x", [1.5] * 100_001])
+def test_times_per_call_must_be_plausible(bad):
+    rec = record_of()
+    rec["sizes"][0]["speed"]["b"]["per_call_ns"] = bad
+    assert any("speed.b.per_call_ns" in p for p in schema.validate_record(rec))
+
+
+@pytest.mark.parametrize("bad", ["Inf", "x", True, None, [1]])
+def test_digits_are_a_number_or_minus_infinity(bad):
+    rec = record_of()
+    head = rec["sizes"][0]["agreement"]["headline"]
+    head["digits"] = "-inf"
+    assert schema.validate_record(rec) == []
+    head["digits"] = bad
+    assert any("agreement.headline" in p for p in schema.validate_record(rec))
+
+
+def test_an_agreement_has_its_counts_and_its_gaps():
+    rec = record_of()
+    rec["sizes"][0]["agreement"]["values"]["compared"] = -1
+    del rec["sizes"][1]["agreement"]["not_comparable"]
+    problems = schema.validate_record(rec)
+    assert any("sizes[0].agreement.values" in p for p in problems)
+    assert any("sizes[1].agreement.not_comparable" in p for p in problems)
+    rec["sizes"][0]["agreement"] = rec["sizes"][1]["agreement"] = None  # nothing to compare
+    assert schema.validate_record(rec) == []
+
+
+def test_text_must_be_valid_unicode_and_packages_a_list():
+    half = chr(0xD800)  # half of a surrogate pair: JSON can hold it, UTF-8 cannot
+    for change in ({"title": half}, {half: 1}):
+        rec = record_of()
+        rec["submission"].update(change)
+        assert schema.validate_record(rec), change
+    rec = record_of()
+    rec["sides"]["b"]["resolved"] = 5
+    assert any("sides.b.resolved" in p for p in schema.validate_record(rec))
 
 
 def test_extra_keys_are_allowed():
@@ -207,7 +248,7 @@ def test_valid_record_placed(tmp_path):
     rec = record_of()
     res = do_place(art, repo)
     assert res.problems == [] and res.published is True
-    assert "Results" in res.comment and "{site_url}" in res.comment
+    assert "differ by at most" in res.comment and "{site_url}" in res.comment
     rpath = record_path(repo, rec)
     assert rpath in res.paths and rpath.read_bytes() == (art / "record.json").read_bytes()
     assert rpath.parent.parent.name == "fb"  # sharded by the first two characters
@@ -354,20 +395,6 @@ def test_env_manifest_dedup(tmp_path):
     assert len(res.paths) == 1  # only the record: both manifests were already there
     for p, t in stamp.items():
         assert p.stat().st_mtime_ns == t
-    # A different manifest under an existing hash is a problem, and nothing is written.
-    third = artifact(
-        tmp_path,
-        subdir="third",
-        mutate=lambda r: r["run"].update(id="other-run", idempotency_key="k3"),
-    )
-    hex_a = rec["envs"]["a"].split(":")[1]
-    manifest = json.loads((third / "envs" / f"{hex_a}.json").read_text(encoding="utf-8"))
-    manifest["managed"] = "changed"  # a volatile key: the hash still matches, the bytes differ
-    (third / "envs" / f"{hex_a}.json").write_text(json.dumps(manifest), encoding="utf-8")
-    first_bytes = env_path(repo, rec["envs"]["a"]).read_bytes()
-    res = do_place(third, repo)
-    assert res.problems == [] and len(res.paths) == 1  # same hash, other volatile fields
-    assert env_path(repo, rec["envs"]["a"]).read_bytes() == first_bytes  # the first is kept
     # A committed file that does not hash to its name is corrupt: a problem, nothing written.
     env_path(repo, rec["envs"]["b"]).write_text('{"broken": true}', encoding="utf-8")
     res = do_place(
@@ -479,7 +506,7 @@ def test_sidecar_left_by_an_interrupted_commit_does_not_block_a_retry(tmp_path):
 
 
 def test_status_comment_no_verdict_words():
-    for name in ("fixest", "longley"):
+    for name in ("fixest", "ols"):
         text = status_comment(record_of(name))
         for word in VERDICT_WORDS:
             assert word not in text.lower(), (word, text)
@@ -492,50 +519,68 @@ def test_status_comment_no_verdict_words():
         assert word not in text.lower(), (word, text)
 
 
-def test_status_comment_content():
+def test_status_comment_is_the_engines_report():
     rec = record_of()
     text = status_comment(rec)
-    assert "{site_url}/s/fb5ed7e6d8bf6285/" in text
-    assert "10,000" in text and "100,000" in text
-    assert "14.6 digits" in text and "std_error" in text
-    assert "1.043" in text and "[1.004, 1.084]" in text and "A faster" in text
-    assert "single process" not in text
-    rec["sizes"][0]["speed"]["protocol"]["ci_basis"] = "rounds"
-    assert "[single process]" in status_comment(rec)
-    rec["sizes"][0]["speed"].update(ratio=None, ci95=None, reading=None)
-    rec["sizes"][0]["agreement"]["headline"] = None
-    rec["sizes"][0]["outcomes"] = ["inputs_differed"]
-    text = status_comment(rec)
-    assert "no rounds fit the budget" in text
-    assert "inputs differed" in text
+    assert text.startswith("```text\n" + format_summary(rec) + "\n```\n")
+    assert text.endswith("Full record: {site_url}/s/fb5ed7e6d8bf6285/\n")
+    assert "0.000001%" in text and "12.4 ± 0.7 ms" in text and "8 of 12" in text
+    assert "conf_low" in text and "only returned by B" in text
 
 
-def test_status_comment_escapes_and_never_echoes_user_text():
+def test_a_report_cannot_leave_its_code_block():
     rec = record_of()
-    rec["submission"]["title"] = "<script>@everyone</script>"
-    rec["sizes"][0]["agreement"]["headline"]["column"] = "@evil<b>"
+    rec["submission"]["title"] = "`" * 50
+    rec["sides"]["a"]["resolved"] = [{"name": "x\n```\n<script>@everyone</script>", "version": "1"}]
     text = status_comment(rec)
-    assert "<script>" not in text and "<b>" not in text and "@evil" not in text.replace("@​evil", "")
-    assert "everyone" not in text  # the title is not echoed at all
+    assert text.count("`") == 6 and text.index("@everyone") < text.rindex("```")
 
 
-def test_with_results_replaces_the_block_only():
+# What once came out as a marker: "<!--" and "-->" removed from the middle leave another.
+NESTED = "<!<!---- {} ---->>"
+
+
+@pytest.mark.parametrize("shape", ["<!-- {} -->", NESTED])
+def test_a_title_cannot_forge_a_marker(shape):
+    """The scheduler reads markers in every comment of the bot, this one included."""
+    dispatch = f"pyq-dispatch key={'a' * 64} trigger=new os=linux request=- date=x run=y"
+    forged = ["/pyq-os:linux", "/pyq-results", "pyq-os:a", dispatch, "pyq-final key=k run=r"]
+    rec = record_of()
+    rec["submission"]["title"] = " ".join(shape.format(m) for m in forged) + " @someone"
+    body = comments.MARKER + "\n"
+    for os_name in ("linux", "windows", "linux"):  # a second update rereads the first
+        body = comments.with_os_results(body, os_name, status_comment(rec))
+    assert schedule.posted([{"body": body}]) == [] and schedule.FINAL_PREFIX not in body
+    assert body.count("<!--") == 1 + 2 + 2 * 2  # the comment's, the block's and two sections'
+    outside = re.sub(r"```text\n.*?\n```", "", body, flags=re.DOTALL)
+    assert "@someone" not in outside and body.count("@someone") == 2
+
+
+def test_a_long_report_is_cut_at_a_line(monkeypatch):
+    monkeypatch.setattr(commit, "REPORT_MAX", 500)
+    rec = record_of()
+    lines = status_comment(rec).splitlines()
+    assert lines[0] == "```text" and lines[-3] == "```"
+    assert lines[-4] == "… (cut here; the full record has the rest)"
+    shown = lines[1:-4]
+    assert shown == format_summary(rec).splitlines()[: len(shown)]
+    assert 400 < len("\n".join(shown)) <= 500
+
+
+def test_os_results_replace_the_block_only():
     body = "\n".join(
         [comments.MARKER, comments.RESULTS_OPEN, "old", comments.RESULTS_CLOSE, "",
          comments.rerun_block(["r1"])]
     )  # fmt: skip
-    out = comments.with_results(body, "NEW RESULTS")
+    out = comments.with_os_results(body, "linux", "NEW RESULTS")
     assert "NEW RESULTS" in out and "old" not in out
     assert out.count(comments.RESULTS_OPEN) == 1 and comments.rerun_block(["r1"]) in out
     assert out.startswith(comments.MARKER)
-    # With no results block yet, one is appended; a second call replaces it.
-    bare = comments.with_results(comments.MARKER + "\ntext", "ONE")
+    # With no results block yet, one is appended; a second call replaces the system's section.
+    bare = comments.with_os_results(comments.MARKER + "\ntext", "linux", "ONE")
     assert comments.RESULTS_OPEN in bare and "text" in bare
-    again = comments.with_results(bare, "TWO")
+    again = comments.with_os_results(bare, "linux", "TWO")
     assert "TWO" in again and "ONE" not in again and again.count(comments.RESULTS_OPEN) == 1
-    # Text that looks like a marker cannot forge a second block.
-    forged = comments.with_results(bare, f"x {comments.RESULTS_CLOSE} y")
-    assert forged.count(comments.RESULTS_CLOSE) == 1
 
 
 # ------------------------------------------------------------------ fix round 1
@@ -568,24 +613,17 @@ def test_dotted_ids_cannot_collide_with_sidecars(tmp_path):
 
 
 def test_status_comment_survives_hostile_numbers_and_shapes():
+    said = "The results could not be summarised.\n"
     rec = record_of()
-    size = rec["sizes"][0]
-    size["speed"]["ratio"] = 1e308
-    size["speed"]["ci95"] = [float("nan"), 1.0]
-    size["agreement"]["headline"]["digits"] = float("inf")
-    size["agreement"]["headline"]["not_comparable"] = 10**400
-    size["size"] = 10**400
-    text = status_comment(rec)
-    assert "?" in text and "e+" not in text and "nan" not in text.lower()
+    rec["sizes"][0]["agreement"]["headline"]["digits"] = "x"
+    assert status_comment(rec) == said
     rec = record_of()
-    rec["sizes"][0]["speed"]["reading"] = "[click](http://evil.example)<b>"
-    text = status_comment(rec)
-    assert "<b>" not in text  # no raw HTML
-    assert "`[click](http://evil.example)&lt;b>`" in text  # shown in a code span, not a link
-    rec["sizes"] = [None, 7, {"sides": 3, "speed": "x", "agreement": [], "outcomes": 5}]
-    out = status_comment(rec)
-    assert "Results" in out
-    assert "Results" in status_comment({"submission": {}})  # not even a record: still no raise
+    rec["sizes"][0]["agreement"]["values"] = {"compared": 10**5000, "on_a": 1, "on_b": 1}
+    assert status_comment(rec) == said  # more digits than Python writes out
+    for sizes in ([None, 7], [{"sides": 3, "speed": "x", "agreement": [], "outcomes": 5}], 3):
+        rec["sizes"] = sizes
+        assert status_comment(rec)
+    assert status_comment({"submission": {}}) == said  # not even a record: still no raise
 
 
 # ------------------------------------------------------------------ regressions

@@ -1,9 +1,10 @@
-"""The weekly health check: an A-vs-A run measures the noise of the speed measurement.
+"""The weekly health check: an A-vs-A run shows how noisy the times are.
 
 ``noise/avsa.toml`` runs the same code on both sides (numpy ``lstsq`` on ``cross_section/v1``
 at 100,000 rows), on Linux, through the normal run workflow with trigger ``noise`` and
-submission id ``noise``. Identical sides should give speed intervals that contain 1; if at
-least ``THRESHOLD`` of the last ``WINDOW`` noise runs have an interval that excludes 1, or if
+submission id ``noise``. A report gives each side's median time per call ± half its
+interquartile range, and for identical sides these two ranges should overlap. If they do not
+in at least ``THRESHOLD`` of the last ``WINDOW`` noise runs, or if
 in the last ``RETRY_DAYS`` days the reaper requeued more than ``RETRY_LIMIT`` runs (they did
 not report back within 7 hours), or finalize requeued more than ``RETRY_LIMIT`` runs (a job
 of theirs failed or was cancelled), the registry opens one issue labelled ``pyq:health``
@@ -13,10 +14,11 @@ of theirs failed or was cancelled), the registry opens one issue labelled ``pyq:
 from __future__ import annotations
 
 import json
-import math
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from pyquivalent.summary import quartiles
 
 from .commit import record_path
 from .github import is_bot
@@ -32,20 +34,22 @@ HEALTH_LABEL = "pyq:health"
 HEALTH_TITLE = "Registry health check"
 
 
-def _finite(v: object) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+def times_apart(speed: Any) -> bool | None:
+    """Whether the two sides' median times per call ± half their interquartile ranges do not
+    overlap; None if a side was not timed."""
+    a, b = quartiles(speed, "a"), quartiles(speed, "b")
+    if a is None or b is None:
+        return None
+    return abs(a[1] - b[1]) > (a[2] - a[0] + b[2] - b[0]) / 2
 
 
-def excludes_one(record: Any) -> bool:
-    """Whether any size's speed interval lies wholly above or below 1."""
-    for size in (record.get("sizes") or []) if isinstance(record, dict) else []:
-        speed = size.get("speed") if isinstance(size, dict) else None
-        ci = speed.get("ci95") if isinstance(speed, dict) else None
-        if isinstance(ci, list) and len(ci) == 2 and all(_finite(v) for v in ci):
-            lo, hi = sorted(ci)
-            if hi < 1 or lo > 1:
-                return True
-    return False
+def _apart_at_any_size(record: Any) -> bool:
+    sizes = record.get("sizes") if isinstance(record, dict) else None
+    return any(
+        times_apart(size.get("speed")) is True
+        for size in (sizes if isinstance(sizes, list) else [])
+        if isinstance(size, dict)
+    )
 
 
 def noise_findings(repo: Path, runs: list[RunSummary]) -> list[str]:
@@ -58,13 +62,13 @@ def noise_findings(repo: Path, runs: list[RunSummary]) -> list[str]:
             rec = json.loads(record_path(repo, NOISE_ID, r.run_id).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if excludes_one(rec):
+        if _apart_at_any_size(rec):
             off.append(r.run_id)
     if len(off) >= THRESHOLD:
         return [
-            f"{len(off)} of the last {len(last)} A-vs-A noise runs have a speed interval that "
-            f"excludes 1 (runs {', '.join(f'`{x}`' for x in off)}): the speed measurement "
-            "may be noisier than its intervals say."
+            f"In {len(off)} of the last {len(last)} A-vs-A noise runs, the two sides' times per "
+            f"call ± IQR/2 do not overlap (runs {', '.join(f'`{x}`' for x in off)}), although "
+            "both sides ran the same code."
         ]
     return []
 

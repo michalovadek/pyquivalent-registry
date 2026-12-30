@@ -27,7 +27,6 @@ class RegistryConfig:
     per_job_minutes: int = 60
     max_rows: int = 1_000_000
     max_rows_macos: int = 100_000
-    max_output_mb: int = 50
     # The runner's whole raw artifact: the data, both sides' outputs for every pair and size,
     # and the logs. Checked before the upload and again before the compare job reads it.
     max_raw_artifact_mb: int = 2000

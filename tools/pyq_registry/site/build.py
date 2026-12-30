@@ -13,6 +13,7 @@ out of everything else. ``data/runs.json`` lists every run with its trigger.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import warnings
 from dataclasses import dataclass, field
@@ -20,9 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pyquivalent.summary import quartiles
+
 from ..commit import env_path, record_path
 from ..resolve import NOISE_ID
-from ..schema import ENV_HASH, safe_id
+from ..schema import ENV_HASH, VALUE_COUNTS, safe_id
 from ..state import load_history
 from . import pages
 from .model import (
@@ -30,20 +33,16 @@ from .model import (
     Run,
     Sub,
     as_dict,
-    ci95,
+    cells,
     count,
     day,
-    digits_summary,
-    finite,
     function_names,
-    headline,
     norm,
     pinned_names,
     resolved,
     side_packages,
     size_digits,
     slug,
-    text_of,
     version_key,
 )
 
@@ -168,20 +167,16 @@ def _json(obj: Any) -> str:
 
 
 def _size_summary(size: dict[str, Any]) -> dict[str, Any]:
-    h = headline(size) or {}
-    sp = as_dict(size.get("speed"))
-    ci = sp.get("ci95")
+    shown = cells(size)
+    values = as_dict(as_dict(size.get("agreement")).get("values"))
+    digits = size_digits(size)
     return {
         "size": count(size.get("size")),
-        "digits": size_digits(size),
-        "cells": count(h.get("cells")),
-        "with_digits": count(h.get("with_digits")),
-        "not_comparable": count(h.get("not_comparable")),
-        "reason": text_of(h, "reason"),
-        "ratio": finite(sp.get("ratio")),
-        "ci95": list(ci95(sp)) if isinstance(ci, list) and len(ci) == 2 else None,
-        "reading": text_of(sp, "reading"),
-        "ci_basis": text_of(sp.get("protocol"), "ci_basis"),
+        "differ_by_at_most": shown.difference,
+        "digits": "-inf" if digits == -math.inf else digits,
+        **{k: count(values.get(k)) for k in VALUE_COUNTS},
+        "not_comparable": shown.marked,
+        "per_call_ns": {x: quartiles(size.get("speed"), x) for x in ("a", "b")},
         "outcomes": [o for o in size.get("outcomes") or [] if isinstance(o, str)],
     }
 
@@ -209,7 +204,7 @@ def _run_summary(sub: Sub, run: Run) -> dict[str, Any]:
 
 def _badge(names: tuple[str, str], subs: list[Sub]) -> dict[str, Any]:
     """Counts over every size of the latest current run of each submission in the pair."""
-    ok = total = nc = have = 0
+    ok = total = gaps = have = 0
     latest = None
     n_subs = 0
     for sub in subs:
@@ -223,13 +218,13 @@ def _badge(names: tuple[str, str], subs: list[Sub]) -> dict[str, Any]:
             d = size_digits(size)
             have += d is not None
             ok += d is not None and d >= DEFAULT_THRESHOLD
-        nc += digits_summary(run.sizes)[2]
+            gaps += d is not None and cells(size).marked
     without = total - have
     parts = [f"{ok}/{total} sizes ≥ {DEFAULT_THRESHOLD} digits"]
     if without:
         parts.append(f"{without} without digits")
-    if nc:
-        parts.append(f"{nc} not comparable")
+    if gaps:
+        parts.append(f"{gaps} with values not comparable")
     parts.append(f"across {n_subs} submission{'' if n_subs == 1 else 's'}")
     parts.append(day(latest) if latest else "no runs")
     return {
@@ -308,6 +303,8 @@ def _build(root: Path, out: Path, site_url: str, now: datetime, report: BuildRep
             report,
             page=True,
         )
+        # the report on that page refers to this file
+        _put(out, f"r/{run.run_id}/record.json", _json(run.record), report)
     _put(out, "noise/index.html", pages.noise_page(list(reversed(noise_runs))), report, page=True)
 
     # pairs and badges: submissions with a current run (only these pairs get a page)
@@ -362,11 +359,10 @@ def _build(root: Path, out: Path, site_url: str, now: datetime, report: BuildRep
             report, page=True,
         )  # fmt: skip
 
-    # search index: digits and date of each submission's latest current run
+    # search index: the largest differences and the date of each submission's latest current run
     index = []
     for sub in subs.values():
         run = sub.latest
-        low, without, nc = digits_summary(run.sizes if run else [])
         funcs = sorted(
             {f for x in ("a", "b") for f in function_names(_str(sub.side(x).get("code")))}
         )
@@ -376,9 +372,7 @@ def _build(root: Path, out: Path, site_url: str, now: datetime, report: BuildRep
                 "packages": sub.package_names(),
                 "functions": funcs,
                 "url": f"s/{sub.id}/",
-                "latest_digits": low,
-                "sizes_without_digits": without,
-                "not_comparable": nc,
+                "latest": [cells(s).line for s in run.sizes] if run else [],
                 "latest_date": day(run.finished) if run else None,
             }
         )

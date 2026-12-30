@@ -60,6 +60,20 @@ def code(text: object, limit: int = 300) -> str:
     return f"`{esc(text, limit)}`"
 
 
+def code_block(text: str, limit: int) -> str:
+    """``text`` as a fenced code block of whole lines, at most ``limit`` characters of them.
+    Backticks become apostrophes, so nothing in it can end the block, and a mention, link or
+    HTML in a block stays plain text."""
+    lines, used = [], 0
+    for line in text.replace("`", "'").splitlines():
+        used += len(line) + 1
+        if used > limit:
+            lines.append("… (cut here; the full record has the rest)")
+            break
+        lines.append(line)
+    return "\n".join(["```text", *lines, "```"])
+
+
 def package_names(side: Side) -> list[str]:
     """Bare package names of a side (requested and inferred), versions and refs stripped."""
     out: list[str] = []
@@ -188,13 +202,6 @@ def with_rerun_ran(body: str, request: str) -> str:
     return with_rerun(body, rerun_block([f"**Rerun {request} ran**; its results are above."]))
 
 
-def with_results(body: str, md: str) -> str:
-    """``body`` with its results block replaced by ``md`` (or appended). Markers inside
-    ``md`` are removed, so it cannot forge a block."""
-    inner = md.replace(RESULTS_OPEN, "").replace(RESULTS_CLOSE, "").strip("\n")
-    return _put(body, _RESULTS_RE, "\n".join([RESULTS_OPEN, inner, RESULTS_CLOSE]))
-
-
 def merge_status(existing: str, accepted: str) -> str:
     """``existing`` kept as it is if it has a results block; else with ``accepted``'s results
     block added at its end. Nothing in ``existing`` is ever replaced."""
@@ -210,15 +217,17 @@ _OS_SECTION = re.compile(r"<!-- pyq-os:([a-z]+) -->.*?<!-- /pyq-os:\1 -->", re.D
 def with_os_results(body: str, os: str, md: str) -> str:
     """``body`` whose results block holds one section per operating system: ``os``'s section
     is replaced by ``md`` (or added), the other systems' sections stay. A results block with
-    no sections yet (the acceptance summary) is replaced. ``md`` must already be escaped;
-    comment markers in it are removed so that it cannot forge a block or a section."""
+    no sections yet (the acceptance summary) is replaced. ``md`` must already be escaped. A
+    zero-width space breaks every HTML comment in it, so it cannot forge a marker: not of a
+    section, and not of a dispatch, which the scheduler reads from all the bot's comments."""
     if not re.fullmatch(r"[a-z]+", os):
         raise ValueError(f"not an operating system name: {os!r}")
-    clean = md.replace("<!--", "").replace("-->", "").strip("\n")
+    clean = md.replace("<!", "<\u200b!").strip("\n")
     m = _RESULTS_RE.search(body)
     sections = dict((s.group(1), s.group(0)) for s in _OS_SECTION.finditer(m.group(1) if m else ""))
     sections[os] = f"<!-- pyq-os:{os} -->\n{clean}\n<!-- /pyq-os:{os} -->"
-    return with_results(body, "\n\n".join(sections[k] for k in sorted(sections)))
+    inner = "\n\n".join(sections[k] for k in sorted(sections))
+    return _put(body, _RESULTS_RE, "\n".join([RESULTS_OPEN, inner, RESULTS_CLOSE]))
 
 
 def refusal_marker(login: str, day: str) -> str:

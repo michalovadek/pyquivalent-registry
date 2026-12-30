@@ -18,10 +18,8 @@
         a.setAttribute("href", e.url);
         a.textContent = e.title;
         li.appendChild(a);
-        var d = e.latest_digits === null ? "—" : e.latest_digits.toFixed(1) + " digits";
-        if (e.sizes_without_digits) d += " (" + e.sizes_without_digits + " sizes without digits)";
-        if (e.not_comparable) d += " (" + e.not_comparable + " not comparable)";
-        li.appendChild(document.createTextNode(" " + d + " · " + (e.latest_date || "no runs yet")));
+        var parts = (e.latest || []).concat(e.latest_date || "no runs yet");
+        li.appendChild(document.createTextNode(" " + parts.join(" · ")));
         list.appendChild(li);
       });
   }

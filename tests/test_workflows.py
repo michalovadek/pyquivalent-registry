@@ -1,4 +1,4 @@
-"""The workflows, the sandbox script and the noise submission, checked against the registry's
+"""The workflows, install-r.sh and the noise submission, checked against the registry's
 security rules. The YAML is parsed with pyyaml; nothing here runs a workflow."""
 
 from __future__ import annotations
@@ -266,7 +266,6 @@ def test_runner_isolates_the_sides_before_running_them(wfs):
     for sid in ("sides", "verify", "stop"):
         s = step(run, "runner", sid)
         assert s["if"] == "runner.os == 'Linux'" and 'sudo bash "$' in s["run"]
-    assert "lockdown" not in ids
 
 
 def test_install_r_checks_rig():
