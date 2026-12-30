@@ -641,6 +641,9 @@ def _commit_apply(ctx: Ctx) -> int:
         if state_of_labels(labels) == "running" and runflow.all_done(bots, keys):
             _set_state(gh, n, labels, "done")
             _say(f"issue {n}: done")
+        # The run's slot is free: what waits for one need not wait for the scheduler's cron,
+        # which GitHub often starts hours late.
+        _dispatch(ctx, "scheduler.yml", {})
     _dispatch(ctx, "site.yml", {})
     return 0
 

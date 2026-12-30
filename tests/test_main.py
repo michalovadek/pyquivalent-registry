@@ -524,7 +524,7 @@ def test_commit_places_files_then_apply_updates_the_issue(tmp_path):
     assert "differ by at most" in text and "3 of 3" in text  # the engine's report
     assert f"{SITE}/s/1/" in text and "{site_url}" not in text
     assert gh.labels[1] == {"pyq:submission", "pyq:done"}
-    assert gh.dispatched == [("site.yml", "main", {})]
+    assert gh.dispatched == [("scheduler.yml", "main", {}), ("site.yml", "main", {})]
 
 
 def test_commit_apply_waits_for_every_os_of_the_dispatch(tmp_path):

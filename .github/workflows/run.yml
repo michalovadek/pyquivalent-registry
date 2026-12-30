@@ -7,7 +7,7 @@
 #            macOS and Windows have one shared user, and their records say so.
 #   compare  runs only our code on the runner's artifact. permissions: {}.
 #   commit   checks the record again, commits it with a rebase-and-retry loop, updates
-#            the issue and dispatches the site build.
+#            the issue and dispatches the site build and the scheduler.
 #   finalize when any job failed or was cancelled: requeue the run at once (or cap it, or
 #            close it if it was committed), instead of waiting hours for the reaper. Its
 #            comment names the job that did not complete and carries the run's terminal
@@ -251,7 +251,7 @@ jobs:
     permissions:
       contents: write # records/, pending/ and envs/
       issues: write # the status comment and labels
-      actions: write # read the artifact's size; dispatch the site build
+      actions: write # read the artifact's size; dispatch the site build and the scheduler
     # One commit job per submission at a time, so the per-OS updates of the status comment
     # never overwrite each other. GitHub keeps only one pending job per group: a third
     # commit arriving while one runs and one waits cancels the waiting one, and finalize
@@ -307,7 +307,7 @@ jobs:
             commit --quiet -m "Record run $PYQ_RUN_ID"
           bash tools/ci/push-with-retry.sh "$BRANCH"
 
-      - name: Update the issue and dispatch the site build
+      - name: Update the issue, dispatch the site build and the scheduler
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PYQ_SITE_URL: ${{ vars.PYQ_SITE_URL }}
