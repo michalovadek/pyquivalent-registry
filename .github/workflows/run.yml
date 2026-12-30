@@ -315,7 +315,9 @@ jobs:
   finalize:
     name: Requeue a failed or cancelled run
     needs: [runner, compare, commit]
-    if: failure() || cancelled() || contains(needs.*.result, 'cancelled')
+    # whatever went wrong: a runner job that GitHub found no machine for is no failure() and
+    # skipped this job
+    if: always() && needs.commit.result != 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

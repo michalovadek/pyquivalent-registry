@@ -335,7 +335,8 @@ def test_compare_and_commit_jobs(wfs):
 def test_finalize_requeues_failed_or_cancelled_runs(wfs):
     fin = wfs["run.yml"]["jobs"]["finalize"]
     assert fin["needs"] == list(runflow.JOBS)  # the jobs runflow.unfinished reads
-    assert "failure()" in fin["if"] and "cancelled()" in fin["if"]
+    # seen live: GitHub found no macOS machine, and failure() || cancelled() skipped this job
+    assert fin["if"] == "always() && needs.commit.result != 'success'"
     assert fin["runs-on"] == "ubuntu-latest"
     used = {uses(s) for s in fin["steps"] if "uses" in s}
     assert used == {"actions/checkout", "astral-sh/setup-uv"}  # no artifact is touched
