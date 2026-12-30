@@ -85,7 +85,9 @@ def package_names(side: Side) -> list[str]:
 
 
 def _side_line(label: str, side: Side, pinned: bool) -> str:
-    names = ", ".join(f"`{n}`" for n in package_names(side)) or "none detected"
+    names = ", ".join(f"`{n}`" for n in package_names(side))
+    if not names:
+        return f"- **{label}** ({side.language}): no packages"
     how = "pinned" if pinned else "latest release"
     return f"- **{label}** ({side.language}): {names} — {how}"
 

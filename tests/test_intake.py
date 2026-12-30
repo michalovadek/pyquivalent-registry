@@ -97,6 +97,18 @@ def test_young_account(tmp_path):
     assert not (tmp_path / "submissions").exists()
 
 
+def test_a_side_without_packages_says_so(tmp_path):
+    base_r = body().replace(
+        "library(fixest)\nfunction(data) broom::tidy(feols(", "function(data) (lm("
+    )
+    issue = make_issue(5, text=base_r)
+    gh = setup(issue)
+    assert go(gh, issue, tmp_path).status == "accepted"
+    text = gh.comments[5][0]["body"]
+    assert "- **Side A** (r): no packages\n" in text
+    assert "- **Side B** (python): `pyfixest` — latest release\n" in text
+
+
 def test_status_comment_updated_not_duplicated(tmp_path):
     text = body().replace("panel/v1", "")
     issue = make_issue(6, text=text)
