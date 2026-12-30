@@ -1,0 +1,66 @@
+{
+  "author": "michalovadek",
+  "content_hash": "sha256:669cf2ab1bb2addc361d1188e7b80f44c1db93e2ec0fc453a5d8c8d7389167d7",
+  "created_at": "2026-12-30T12:29:14.535465+00:00",
+  "id": "6",
+  "issue": 6,
+  "rerun": 1,
+  "submission": {
+    "a": {
+      "code": "extract <- function(fit) {\n  ct <- summary(fit)$coefficients\n  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)\n}\nfunction(data) glm(y ~ x1 + x2, family = binomial, data = data)",
+      "environment": null,
+      "frame": null,
+      "inferred": [],
+      "language": "r",
+      "packages": [],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "b": {
+      "code": "import pandas as pd\nimport statsmodels.formula.api as smf\n\n\ndef run(data):\n    return smf.logit(\"y ~ x1 + x2\", data=data).fit(disp=0)\n\n\ndef extract(fit):\n    return pd.DataFrame({\"term\": fit.params.index, \"estimate\": fit.params.values,\n                         \"std_error\": fit.bse.values})",
+      "environment": null,
+      "frame": "pandas",
+      "inferred": [
+        "pandas",
+        "statsmodels"
+      ],
+      "language": "python",
+      "packages": [],
+      "python": "3.12",
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "compare": {
+      "column_map": {},
+      "keys": [
+        "term"
+      ],
+      "order_matters": false,
+      "preset": "statistics"
+    },
+    "data": {
+      "generator": "cross_section/v1",
+      "params": {
+        "outcome": {
+          "model": "logit"
+        }
+      },
+      "seed": 1,
+      "sizes": [
+        1000,
+        10000
+      ]
+    },
+    "description": "",
+    "os": [
+      "linux"
+    ],
+    "title": "Comparison: logistic regression with R glm and statsmodels",
+    "variation_of": null
+  }
+}
