@@ -1,0 +1,67 @@
+{
+  "a": {
+    "code": "library(turboglmm)\n\nextract <- function(fit) {\n  list(\n    fixed = data.frame(term = names(fixef(fit)), estimate = unname(fixef(fit)),\n                       std_error = unname(sqrt(diag(as.matrix(vcov(fit)))))),\n    variance = as.data.frame(VarCorr(fit))[c(\"grp\", \"sdcor\")],\n    random = as.data.frame(ranef(fit)),\n    fit = data.frame(quantity = \"log_likelihood\", value = as.numeric(logLik(fit)))\n  )\n}\n\nfunction(data) {\n  turboglmm(y ~ x1 + x2 + (1 | unit) + (1 | period), data = data, family = binomial)\n}",
+    "environment": null,
+    "frame": null,
+    "inferred": [],
+    "language": "r",
+    "packages": [
+      "github::jaredhuling/turboglmm"
+    ],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": 1
+  },
+  "author": "michalovadek",
+  "b": {
+    "code": "library(lme4)\n\nextract <- function(fit) {\n  list(\n    fixed = data.frame(term = names(fixef(fit)), estimate = unname(fixef(fit)),\n                       std_error = unname(sqrt(diag(as.matrix(vcov(fit)))))),\n    variance = as.data.frame(VarCorr(fit))[c(\"grp\", \"sdcor\")],\n    random = as.data.frame(ranef(fit)),\n    fit = data.frame(quantity = \"log_likelihood\", value = as.numeric(logLik(fit)))\n  )\n}\n\n# From 10,000 rows, glmer() skips the Hessian by default. Its standard errors then take the\n# variances as known. turboglmm always computes the Hessian, so glmer() is asked for it too.\nfunction(data) {\n  glmer(y ~ x1 + x2 + (1 | unit) + (1 | period), data = data, family = binomial,\n        control = glmerControl(calc.derivs = TRUE))\n}",
+    "environment": null,
+    "frame": null,
+    "inferred": [],
+    "language": "r",
+    "packages": [
+      "lme4"
+    ],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": 1
+  },
+  "compare": {
+    "column_map": {},
+    "keys": null,
+    "order_matters": false,
+    "preset": "statistics"
+  },
+  "content_hash": "sha256:977c2963f283e54f906cf58ebfb06f824322c3fead0ed0974e8477fb273755b5",
+  "created_at": "2026-12-31T02:15:24Z",
+  "data": {
+    "generator": "panel/v1",
+    "params": {
+      "outcome": {
+        "coef": {
+          "x1": 1.0,
+          "x2": -0.5
+        },
+        "model": "logit"
+      },
+      "periods": 20
+    },
+    "seed": 1,
+    "sizes": [
+      10000,
+      100000
+    ]
+  },
+  "description": "Mixed logistic regression with random intercepts for units and periods, by maximum likelihood with the Laplace approximation. The tables hold the fixed effects, the standard deviations of the random effects, the predicted random effects and the log likelihood.",
+  "id": "10",
+  "issue": 10,
+  "os": [
+    "linux"
+  ],
+  "title": "Comparison: crossed random effects with turboglmm and lme4",
+  "variation_of": null
+}
