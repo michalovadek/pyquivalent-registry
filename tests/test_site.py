@@ -486,6 +486,19 @@ def test_labels_are_package_names_not_url_fragments() -> None:
     assert primary_name({"language": "r", "packages": ["MASS"]}) == "MASS"
 
 
+def test_versions_show_the_commit_of_a_package_from_github() -> None:
+    from pyq_registry.site.model import Run, versions_text
+
+    side = {"language": "r", "language_version": "4.6.2", "resolved": [
+        {"name": "turboglmm", "version": "0.0.1", "source": "github::o/r", "sha": "0123456789" * 4},
+        {"name": "lme4", "version": "2.1-0", "source": "RSPM", "sha": None},
+        {"name": "Matrix", "version": "1.7", "source": "RSPM", "sha": None}]}  # fmt: skip
+    run = Run("1", "r", datetime(2026, 12, 31, tzinfo=UTC), {"sides": {"a": side}})
+    assert versions_text(run, "a", ["turboglmm", "lme4"]) == (
+        "R 4.6.2, turboglmm 0.0.1 (GitHub 0123456), lme4 2.1-0"
+    )
+
+
 def test_a_python_sides_frame_library_is_not_its_subject() -> None:
     """pandas sorts before pyfixest, but it is the data's format, not the package under
     test; it is the subject only when the side uses nothing else."""

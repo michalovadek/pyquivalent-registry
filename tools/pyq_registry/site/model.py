@@ -204,24 +204,17 @@ def side_label(side: dict[str, Any]) -> str:
     return primary_name(side) + (f" (+ {', '.join(helpers)})" if helpers else "")
 
 
-def resolved(run: Run, x: str) -> list[tuple[str, str | None]]:
-    out = []
-    for r in run.side(x).get("resolved") or []:
-        if isinstance(r, dict) and isinstance(r.get("name"), str):
-            v = r.get("version")
-            out.append((r["name"], v if isinstance(v, str) else None))
-    return out
-
-
 def versions_text(run: Run, x: str, requested: list[str]) -> str:
-    """The language version, then the resolved versions of the packages in ``requested``."""
+    """The language version, then the packages in ``requested`` as the report shows them."""
     side = run.side(x)
     lang = LANGUAGES.get(str(side.get("language")), str(side.get("language") or "?"))
     lv = side.get("language_version")
     wanted = {norm(n) for n in requested}
-    found = [(lang, lv if isinstance(lv, str) else None)]
-    found += [(n, v) for n, v in resolved(run, x) if norm(n) in wanted]
-    return ", ".join(f"{n} {v}" if v else n for n, v in found)
+    found = [f"{lang} {lv}" if isinstance(lv, str) else lang]
+    for p in side.get("resolved") or []:
+        if isinstance(p, dict) and isinstance(p.get("name"), str) and norm(p["name"]) in wanted:
+            found.append(summary.package_text(p))
+    return ", ".join(found)
 
 
 @dataclass(frozen=True)
