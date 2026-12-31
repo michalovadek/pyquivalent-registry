@@ -20,11 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from pyquivalent.envs.common import env_hash
-from pyquivalent.summary import format_summary
 
-from .comments import code_block, esc
+from .comments import esc
 from .config import RegistryConfig
-from .runflow import RECORD_LINK, check_tree
+from .runflow import check_tree
 from .schedule import publish_decision
 from .schema import (
     ENV_HASH,
@@ -46,7 +45,6 @@ class PlaceResult:
     paths: list[Path] = field(default_factory=list)  # files written
     published: bool = False  # True when the record went to ``records/``
     problems: list[str] = field(default_factory=list)
-    comment: str = ""  # the results for the issue (``status_comment``)
 
 
 def record_path(repo_root: Path, submission_id: str, run_id: str) -> Path:
@@ -194,7 +192,6 @@ def place(
     if problems:
         return PlaceResult(problems=problems)
 
-    comment = status_comment(record)
     # The idempotency key includes the submission id, so a twin can only be under this one.
     prior = load_history(repo, submission_id).get(submission_id, [])
     key = record["run"].get("idempotency_key")
@@ -222,24 +219,4 @@ def place(
     if needs_sidecar:
         new.append((sidecar_path(target), json.dumps({"request": request}).encode("utf-8")))
     written = [_write_new(path, data) for path, data in [*new, (target, raw)]]
-    return PlaceResult(paths=written, published=published, comment=comment)
-
-
-# ---------------------------------------------------------------- the status comment
-
-
-REPORT_MAX = 15_000  # characters: three operating systems' reports fit in one comment
-
-
-def status_comment(record: dict[str, Any]) -> str:
-    """The results for the submission's issue: the report ``pyquivalent run`` prints, as a
-    Markdown code block. A record that cannot be summarised (its content is untrusted) says
-    so: this does not raise. The link keeps a ``{site_url}`` placeholder for the caller to
-    fill in.
-    """
-    try:
-        sid = esc(record["submission"]["id"], 60)
-        report = code_block(format_summary(record), REPORT_MAX)
-    except Exception:
-        return "The results could not be summarised.\n"
-    return f"{report}{RECORD_LINK}{{site_url}}/s/{sid}/\n"
+    return PlaceResult(paths=written, published=published)

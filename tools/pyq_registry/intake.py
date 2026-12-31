@@ -4,8 +4,8 @@ Each command has two phases so that GitHub is never changed before the snapshot 
 
 * ``prepare`` / ``prepare_rerun`` validate, write files under ``repo_root`` and return an
   ``IntakeResult``. They only *read* from GitHub (account age, recent issues and comments).
-* ``apply`` performs the labels and comment of a result. The workflow calls it only after the
-  files were committed and pushed successfully.
+* ``apply`` performs the labels, first post and comment of a result. The workflow calls it
+  only after the files were committed and pushed successfully.
 
 The workflow must serialise intake runs (``concurrency: {group: intake, cancel-in-progress:
 false}``); the rate limits count through the API and rely on that.
@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from pyquivalent.submission import Submission
 
-from . import comments, issue
+from . import comments, issue, post
 from .config import RegistryConfig
 from .github import GitHubTruncated
 from .schedule import label_names, plan_state
@@ -51,13 +51,16 @@ class IntakeResult:
     # (never overwrite one); none: nothing to post.
     comment_kind: CommentKind = "none"
     rerun_block: str = ""
+    form: str = ""  # the issue's body as submitted
+    post: str = ""  # what replaces it (``post.rewritten``), if anything
+    handled: dict[str, Any] = field(default_factory=dict)  # a comment to fold away: a /rerun
 
 
 # --------------------------------------------------------------------------- apply
 
 
 def apply(result: IntakeResult, gh) -> None:
-    """Perform the labels and comment of a prepared result (call after the push succeeded).
+    """Perform the labels, post and comment of a prepared result (call after the push succeeded).
     Labels are added before the old ones are removed (see ``schedule.plan_state``)."""
     if result.issue is None or result.status == "ignored":
         return
@@ -65,6 +68,10 @@ def apply(result: IntakeResult, gh) -> None:
         gh.add_labels(result.issue, result.labels_add)
     for label in result.labels_remove:
         gh.remove_label(result.issue, label)
+    if result.post and gh.get_issue(result.issue).get("body") == result.form:  # not edited since
+        gh.update_issue(result.issue, result.post)
+    if result.handled:
+        gh.hide_comment(result.handled)
     if result.comment_kind == "reply":
         gh.create_comment(result.issue, result.comment_md)
     elif result.comment_kind == "missing":
@@ -184,7 +191,9 @@ def prepare(
         return IntakeResult("ignored")
     add, remove = plan_state(have, "queued", lift_invalid=True)
     body = comments.accepted(sub, rotation_days=cfg.rotation_period_days)
-    return IntakeResult("accepted", body, add, remove, number, "status")
+    form = ev.get("body") or ""
+    return IntakeResult("accepted", body, add, remove, number, "status", form=form,
+                        post=post.rewritten(form, sub) or "")  # fmt: skip
 
 
 # --------------------------------------------------------------------------- /rerun
@@ -316,7 +325,8 @@ def prepare_rerun(
         note = f"**Rerun {n} queued**."
     block = comments.rerun_block([note])
     fallback = comments.with_rerun(
-        comments.accepted(sub, rotation_days=cfg.rotation_period_days, heading="**Accepted.**"),
+        comments.accepted(sub, rotation_days=cfg.rotation_period_days, queued=False),
         block,
     )
-    return IntakeResult("accepted", fallback, add, remove, number, "rerun", block)
+    handled = {k: cm[k] for k in ("id", "node_id") if k in cm}
+    return IntakeResult("accepted", fallback, add, remove, number, "rerun", block, handled=handled)

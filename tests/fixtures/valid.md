@@ -1,17 +1,9 @@
-### Side A language
-
-r
-
 ### Side A code
 
 ```r
 library(fixest)
 function(data) broom::tidy(feols(y ~ x1 + x2 | unit + period, data, vcov = ~unit))
 ```
-
-### Side B language
-
-python
 
 ### Side B code
 

@@ -1,21 +1,27 @@
 """Text of the bot's comments.
 
-Text that comes from a user is escaped or put in a code block. The acceptance summary names the
-title, the packages, the data, the sizes and the operating systems, never the code.
+Text that comes from a user is escaped or put in a code block.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-from pyquivalent.submission import Side, Submission
+from pyquivalent.submission import Submission
 from pyquivalent.submission import _pkg_name as pkg_name
+from pyquivalent.summary import format_summary, format_systems
+
+from .state import utc
 
 MARKER = "<!-- pyq-status -->"
 RESULTS_OPEN, RESULTS_CLOSE = "<!-- pyq-results -->", "<!-- /pyq-results -->"
 RERUN_OPEN, RERUN_CLOSE = "<!-- pyq-rerun -->", "<!-- /pyq-rerun -->"
 MAX_COMMENT = 60_000
-_SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}")
+REPORT_MAX = 15_000  # characters: a table and three full reports fit in one comment
+OSES = ("linux", "windows", "macos")
+OS_TEXT = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
 
 
 def esc(text: object, limit: int = 300) -> str:
@@ -69,62 +75,57 @@ def code_block(text: str, limit: int) -> str:
     return "\n".join(["```text", *lines, "```"])
 
 
-def package_names(side: Side) -> list[str]:
-    """Bare package names of a side (requested and inferred), versions and refs stripped."""
-    out: list[str] = []
-    for ref in (*side.packages, *side.inferred):
-        name = ref_name(ref, side.language)
-        if _SAFE_NAME.fullmatch(name) and name not in out:
-            out.append(name)
-    return out
-
-
-def _side_line(label: str, side: Side, pinned: bool) -> str:
-    names = ", ".join(f"`{n}`" for n in package_names(side))
-    if not names:
-        return f"- **{label}** ({side.language}): no packages"
-    how = "pinned" if pinned else "latest release"
-    return f"- **{label}** ({side.language}): {names} — {how}"
-
-
 def _finish(parts: list[str]) -> str:
     text = "\n".join(parts).rstrip() + "\n"
     return text[:MAX_COMMENT]
 
 
-def _summary(sub: Submission, *, rotation_days: int, heading: str) -> list[str]:
-    pa, pb = sub.is_pinned("a"), sub.is_pinned("b")
-    d = sub.data
-    source = d.source
-    sizes = ", ".join(f"{s:,}" for s in d.sizes)
-    if pa and pb:
+def accepted(sub: Submission, *, rotation_days: int, queued: bool = True) -> str:
+    """The whole status comment before the first run, whose results replace it."""
+    if sub.is_pinned("a") and sub.is_pinned("b"):
         when = "Both sides are pinned, so this runs once. Comment `/rerun` to run it again."
     else:
         when = (
             f"At least one side tracks the latest release, so it is rechecked every "
             f"{rotation_days} days."
         )
-    return [
-        heading,
-        "",
-        f"`{esc(sub.title, 120)}`",
-        "",
-        _side_line("Side A", sub.a, pa),
-        _side_line("Side B", sub.b, pb),
-        f"- **Data:** `{esc(source, 80)}`",
-        f"- **Sizes (rows):** {sizes}",
-        f"- **Operating systems:** {', '.join(sub.os)}",
-        "",
-        when,
-    ]
+    head = ["**Queued.** The results will appear here.", ""] if queued else []
+    return _finish([MARKER, RESULTS_OPEN, *head, when, RESULTS_CLOSE])
 
 
-def accepted(sub: Submission, *, rotation_days: int, heading: str | None = None) -> str:
-    """The whole status comment: the marker, then the acceptance summary in the results block,
-    where the first run's results replace it."""
-    head = heading or "**Accepted.** Queued to run."
-    lines = _summary(sub, rotation_days=rotation_days, heading=head)
-    return _finish([MARKER, RESULTS_OPEN, *lines, RESULTS_CLOSE])
+def results(latest: Mapping[str, dict[str, Any]], link: str, *, waiting: Sequence[str] = (),
+            held: Sequence[str] = ()) -> str:  # fmt: skip
+    """The results of a submission: one table for the latest run on each operating system, then
+    the full report of each, folded. ``latest`` gives each system's record; ``waiting`` names
+    the systems that have not run, ``held`` those whose last run could not install or fetch and
+    is tried again; ``link`` is the submission's page, if it has one. The records are untrusted:
+    one that cannot be summarised is named, and hides no other."""
+    good, reports, days, bad = {}, [], [], []
+    for x in [x for x in OSES if x in latest]:
+        try:
+            format_systems({x: latest[x]})
+            report = code_block(format_summary(latest[x]), REPORT_MAX)
+            days.append(utc(latest[x]["run"]["finished"]))
+        except Exception:
+            bad.append(x)
+            continue
+        good[x] = latest[x]
+        reports.append(
+            f"<details><summary>Full report on {OS_TEXT[x]}</summary>\n\n{report}\n\n</details>"
+        )
+    parts = [code_block(format_systems(good), REPORT_MAX)] if good else []
+    if bad:
+        parts.append(f"The results on {' and '.join(bad)} could not be summarised.")
+    if held:
+        parts.append(
+            f"The latest run on {' and '.join(held)} could not install a package or fetch its "
+            "data. It is tried again on a later day."
+        )
+    if waiting:
+        parts.append(f"Still to run: {', '.join(waiting)}.")
+    last = [f"Last run {max(days).day} {max(days):%B %Y}"] if days else []
+    last += [f"[Full record]({link})"] if link else []
+    return "\n\n".join([*parts, *reports, " · ".join(last)]).rstrip()
 
 
 def problems(items: list[str]) -> str:
@@ -186,34 +187,20 @@ def with_rerun(body: str, block: str) -> str:
     return _put(body, _RERUN_RE, block)
 
 
-def with_rerun_ran(body: str, request: str) -> str:
-    """``body`` whose rerun block, if it is about request ``request`` (queued or recorded),
-    says that the rerun ran; any other rerun block stays as it is."""
+def without_rerun(body: str, request: str) -> str:
+    """``body`` without its rerun block, if that is about request ``request``, which ran."""
     m = _RERUN_RE.search(body)
-    if not request.isdigit() or m is None:
+    if m is None or not re.search(rf"\*\*Rerun {re.escape(request)} (?:queued|recorded)\*\*", m[0]):
         return body
-    if not re.search(rf"\*\*Rerun {request} (?:queued|recorded)\*\*", m.group(0)):
-        return body
-    return with_rerun(body, rerun_block([f"**Rerun {request} ran**; its results are above."]))
+    return _finish([body[: m.start()].rstrip("\n"), body[m.end() :].strip("\n")])
 
 
-_OS_SECTION = re.compile(r"<!-- pyq-os:([a-z]+) -->.*?<!-- /pyq-os:\1 -->", re.DOTALL)
-
-
-def with_os_results(body: str, os: str, md: str) -> str:
-    """``body`` whose results block holds one section per operating system: ``os``'s section
-    is replaced by ``md`` (or added), the other systems' sections stay. A results block with
-    no sections yet (the acceptance summary) is replaced. ``md`` must already be escaped. A
-    zero-width space breaks every HTML comment in it, so it cannot forge a marker: not of a
-    section, and not of a dispatch, which the scheduler reads from all the bot's comments."""
-    if not re.fullmatch(r"[a-z]+", os):
-        raise ValueError(f"not an operating system name: {os!r}")
+def with_results(body: str, md: str) -> str:
+    """``body`` with its results block replaced by ``md`` (or appended). ``md`` must already be
+    escaped. A zero-width space breaks every HTML comment in it, so it cannot forge a marker,
+    such as a dispatch, which the scheduler reads from all the bot's comments."""
     clean = md.replace("<!", "<\u200b!").strip("\n")
-    m = _RESULTS_RE.search(body)
-    sections = dict((s.group(1), s.group(0)) for s in _OS_SECTION.finditer(m.group(1) if m else ""))
-    sections[os] = f"<!-- pyq-os:{os} -->\n{clean}\n<!-- /pyq-os:{os} -->"
-    inner = "\n\n".join(sections[k] for k in sorted(sections))
-    return _put(body, _RESULTS_RE, "\n".join([RESULTS_OPEN, inner, RESULTS_CLOSE]))
+    return _put(body, _RESULTS_RE, "\n".join([RESULTS_OPEN, clean, RESULTS_CLOSE]))
 
 
 def refusal_marker(login: str, day: str) -> str:

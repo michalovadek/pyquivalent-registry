@@ -8,9 +8,9 @@ import warnings
 from collections.abc import Iterable
 from typing import Any
 
-from pyquivalent.summary import STATUS_TEXT, format_summary
+from pyquivalent.summary import STATUS_TEXT, format_summary, format_systems
 
-from ..runflow import OS_TEXT
+from ..comments import OS_TEXT
 from .model import (
     DASH,
     Run,
@@ -166,12 +166,22 @@ def _run_rows(sub: Sub) -> str:
 
 
 def _latest_reports(sub: Sub) -> str:
-    """The report of the newest run on each operating system."""
-    latest = {str(r.machine.get("os") or DASH): r for r in sub.runs}  # oldest first
-    return "".join(
-        f"<h2>Result on {e(OS_TEXT.get(os, os))}</h2>{_report(latest[os].record)}"
-        for os in sorted(latest)
-    )
+    """One table for the newest run on each operating system, then each run's full report. A
+    record that cannot be read hides no other."""
+    latest = {str(r.machine.get("os") or DASH): r.record for r in sub.runs}  # oldest first
+    good, reports = {}, []
+    for os, record in sorted(latest.items()):
+        try:
+            format_systems({os: record})
+            good[os] = record
+        except Exception as ex:  # noqa: BLE001 - untrusted record content
+            warnings.warn(f"left {os} out of a table: {ex!r}", stacklevel=2)
+        name = e(OS_TEXT.get(os, os))
+        reports.append(
+            f"<details><summary>Full report on {name}</summary>{_report(record)}</details>"
+        )
+    table = f'<pre class="report">{e(format_systems(good))}</pre>' if good else ""
+    return f"<h2>Latest results</h2>{table}{''.join(reports)}"
 
 
 def submission_page(sub: Sub, variations: list[Sub], parent: Sub | None) -> str:

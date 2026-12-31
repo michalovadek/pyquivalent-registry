@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
-from pyq_registry import comments, commit, schedule, schema
-from pyq_registry.commit import PlaceResult, place, status_comment
+from pyq_registry import commit, schema
+from pyq_registry.commit import PlaceResult, place
 from pyq_registry.config import load
 from pyq_registry.state import load_history, pending_path
 from pyquivalent.frame import Frame
 from pyquivalent.record import extract_tables
-from pyquivalent.summary import format_summary
 
 FIXTURES = Path(__file__).parent / "fixtures" / "records"
 CFG = load()
@@ -228,7 +226,6 @@ def test_valid_record_placed(tmp_path):
     rec = record_of()
     res = do_place(art, repo)
     assert res.problems == [] and res.published is True
-    assert "differ by at most" in res.comment and "{site_url}" in res.comment
     rpath = record_path(repo, rec)
     assert rpath in res.paths and rpath.read_bytes() == (art / "record.json").read_bytes()
     assert rpath.parent.parent.name == "fb"  # sharded by the first two characters
@@ -445,87 +442,6 @@ def test_rerun_sidecar(tmp_path):
     assert not (tmp_path / "repo4").exists()
 
 
-# ------------------------------------------------------------------ status comment
-
-
-def test_status_comment_no_verdict_words():
-    for name in ("fixest", "ols"):
-        text = status_comment(record_of(name))
-        for word in VERDICT_WORDS:
-            assert word not in text.lower(), (word, text)
-    # Even with outcomes and a bad status in the record.
-    rec = record_of()
-    rec["sizes"][0]["outcomes"] = ["both_errored", "could_not_install", "values_not_comparable"]
-    rec["sizes"][0]["sides"]["a"]["status"] = "install_failed"
-    text = status_comment(rec)
-    for word in VERDICT_WORDS:
-        assert word not in text.lower(), (word, text)
-
-
-def test_status_comment_is_the_engines_report():
-    rec = record_of()
-    text = status_comment(rec)
-    assert text.startswith("```text\n" + format_summary(rec) + "\n```\n")
-    assert text.endswith("Full record: {site_url}/s/fb5ed7e6d8bf6285/\n")
-    assert "0.000001%" in text and "12.4 ± 1.4 ms" in text and "8 of 12" in text
-    assert "conf_low" in text and "only returned by B" in text
-
-
-def test_a_report_cannot_leave_its_code_block():
-    rec = record_of()
-    rec["submission"]["title"] = "`" * 50
-    rec["sides"]["a"]["resolved"] = [{"name": "x\n```\n<script>@everyone</script>", "version": "1"}]
-    text = status_comment(rec)
-    assert text.count("`") == 6 and text.index("@everyone") < text.rindex("```")
-
-
-# Removing the "<!--" and "-->" in the middle would leave a marker.
-NESTED = "<!<!---- {} ---->>"
-
-
-@pytest.mark.parametrize("shape", ["<!-- {} -->", NESTED])
-def test_a_title_cannot_forge_a_marker(shape):
-    """The scheduler reads markers in every comment of the bot, this one included."""
-    dispatch = f"pyq-dispatch key={'a' * 64} trigger=new os=linux request=- date=x run=y"
-    forged = ["/pyq-os:linux", "/pyq-results", "pyq-os:a", dispatch, "pyq-final key=k run=r"]
-    rec = record_of()
-    rec["submission"]["title"] = " ".join(shape.format(m) for m in forged) + " @someone"
-    body = comments.MARKER + "\n"
-    for os_name in ("linux", "windows", "linux"):  # a second update rereads the first
-        body = comments.with_os_results(body, os_name, status_comment(rec))
-    assert schedule.posted([{"body": body}]) == [] and schedule.FINAL_PREFIX not in body
-    assert body.count("<!--") == 1 + 2 + 2 * 2  # the comment's, the block's and two sections'
-    outside = re.sub(r"```text\n.*?\n```", "", body, flags=re.DOTALL)
-    assert "@someone" not in outside and body.count("@someone") == 2
-
-
-def test_a_long_report_is_cut_at_a_line(monkeypatch):
-    monkeypatch.setattr(commit, "REPORT_MAX", 500)
-    rec = record_of()
-    lines = status_comment(rec).splitlines()
-    assert lines[0] == "```text" and lines[-3] == "```"
-    assert lines[-4] == "… (cut here; the full record has the rest)"
-    shown = lines[1:-4]
-    assert shown == format_summary(rec).splitlines()[: len(shown)]
-    assert 400 < len("\n".join(shown)) <= 500
-
-
-def test_os_results_replace_the_block_only():
-    body = "\n".join(
-        [comments.MARKER, comments.RESULTS_OPEN, "old", comments.RESULTS_CLOSE, "",
-         comments.rerun_block(["r1"])]
-    )  # fmt: skip
-    out = comments.with_os_results(body, "linux", "NEW RESULTS")
-    assert "NEW RESULTS" in out and "old" not in out
-    assert out.count(comments.RESULTS_OPEN) == 1 and comments.rerun_block(["r1"]) in out
-    assert out.startswith(comments.MARKER)
-    # With no results block yet, one is appended; a second call replaces the system's section.
-    bare = comments.with_os_results(comments.MARKER + "\ntext", "linux", "ONE")
-    assert comments.RESULTS_OPEN in bare and "text" in bare
-    again = comments.with_os_results(bare, "linux", "TWO")
-    assert "TWO" in again and "ONE" not in again and again.count(comments.RESULTS_OPEN) == 1
-
-
 # ------------------------------------------------------------------ forged and hostile content
 
 
@@ -553,20 +469,6 @@ def test_dotted_ids_cannot_collide_with_sidecars(tmp_path):
     rec = record_of()
     rec["run"]["id"] = "20261216T040222Z-105dea.meta"
     assert any("run.id" in p for p in schema.validate_record(rec))
-
-
-def test_status_comment_survives_hostile_numbers_and_shapes():
-    said = "The results could not be summarised.\n"
-    rec = record_of()
-    rec["sizes"][0]["agreement"]["headline"]["digits"] = "x"
-    assert status_comment(rec) == said
-    rec = record_of()
-    rec["sizes"][0]["agreement"]["values"] = {"compared": 10**5000, "on_a": 1, "on_b": 1}
-    assert status_comment(rec) == said  # more digits than Python writes out
-    for sizes in ([None, 7], [{"sides": 3, "speed": "x", "agreement": [], "outcomes": 5}], 3):
-        rec["sizes"] = sizes
-        assert status_comment(rec)
-    assert status_comment({"submission": {}}) == said  # not even a record: still no raise
 
 
 # ------------------------------------------------------------------ regressions

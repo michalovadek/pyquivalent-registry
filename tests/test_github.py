@@ -143,6 +143,24 @@ def test_list_repo_comments_adds_issue_number(monkeypatch):
     assert out[0]["issue_number"] == 42
 
 
+def test_a_comment_that_cannot_be_folded_away_is_no_error(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    sent = []
+
+    def answer(raw):
+        def urlopen(req, timeout=None):
+            sent.append((req.full_url, json.loads(req.data)))
+            return Resp(raw)
+
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        return github.GitHub("o/r").hide_comment({"id": 7, "node_id": "IC_x"})
+
+    assert answer(b'{"data": {}}') is True
+    assert sent[0][0].endswith("/graphql") and sent[0][1]["variables"] == {"id": "IC_x"}
+    assert answer(b'{"errors": [{"message": "no permission"}]}') is False
+    assert answer(b"not json") is False
+
+
 def test_bad_utf8_and_truncation(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: Resp(b"\xff\xfe"))

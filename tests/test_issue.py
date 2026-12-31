@@ -42,6 +42,44 @@ def test_parse_hostile_bodies():
     assert not any("Side A" in p for p in parsed.problems)
 
 
+@pytest.mark.parametrize(
+    ("code", "language"),
+    [
+        ("function(data) lm(y ~ x, data)", "r"),
+        ("library(fixest)\n\\(d) feols(y ~ x, d)", "r"),
+        ("run = function(data) data", "r"),
+        ("import numpy as np\n\ndef run(data):\n    return data", "python"),
+        ("def fit(data):\n    return data", "python"),  # no run: a Python problem, not R
+        ('def run(data):\n    return r("function(d) d")(data)', "python"),
+        ("def run(data)\n    return data", "python"),  # broken, and plainly Python
+        ("def run(data)\n    x <- function(d) d", None),
+        ("x + 1", None),
+    ],
+)
+def test_the_language_is_read_from_the_code(code, language):
+    assert issue.language_of(code) == language
+
+
+@pytest.mark.parametrize("tag", ["", "text", "r", "R", "text\n```r"])
+def test_code_comes_out_of_its_fences_unchanged(tag):
+    """The form puts pasted code in a ```text fence, around one the author may have typed."""
+    code = "  # indented\n\nfunction(data) {\n\tpaste('``', data)  \n}\n"
+    close = "```\n```" if "\n" in tag else "```"
+    text = body("valid.md")
+    start, end = text.index("```r"), text.index("### Side B code")
+    parsed = issue.parse_issue_body(f"{text[:start]}```{tag}\n{code}\n{close}\n\n{text[end:]}")
+    assert parsed.problems == []
+    assert parsed.fields["a_code"] == code and parsed.fields["a_language"] == "r"
+    assert parsed.fields["b_language"] == "python"
+
+
+def test_code_in_neither_language_is_asked_about():
+    text = body("valid.md").replace("```python", "```").replace("import pyfixest as pf", "")
+    text = text.replace("def run(data):", "x").replace("return", "")
+    _, problems = issue.to_submission(issue.parse_issue_body(text), title="t")
+    assert any("Side B" in p and "R or Python" in p for p in problems)
+
+
 def test_unclosed_fence_does_not_swallow_sections():
     text = body("valid.md")
     text = text.replace("```\n\n### Data", "\n\n### Data")  # drop B's closing fence
@@ -71,7 +109,7 @@ def test_checkboxes():
 def test_labels_loaded_from_template(tmp_path):
     labels = issue.field_labels()
     assert labels["a_code"] == "Side A code"
-    assert set(labels) >= {"a_language", "a_code", "b_language", "b_code", "data", "advanced"}
+    assert set(labels) >= {"a_code", "b_code", "data", "advanced"}
     assert "title" not in labels  # the issue title is not a body section
     # a renamed label in a different template is honoured
     t = tmp_path / "t.yml"
@@ -239,8 +277,6 @@ def test_unknown_and_duplicate_sections():
 def test_bad_dropdown_value_names_the_field():
     parsed = issue.parse_issue_body(body("valid.md").replace("panel/v1", "my/own"))
     assert any(p.startswith("Data must be one of") and "'my/own'" in p for p in parsed.problems)
-    parsed = issue.parse_issue_body(body("valid.md").replace("\npython\n", "\ncobol\n", 1))
-    assert any(p.startswith("Side B language must be one of") for p in parsed.problems)
 
 
 def with_advanced(toml: str) -> str:
@@ -517,6 +553,6 @@ def test_a_pinned_submission_is_told_what_a_rerun_runs():
     sub = parse_submission(
         {"title": "t", "a": side, "b": side, "data": {"generator": "panel/v1", "sizes": [1000]}}
     )
-    text = comments.accepted(sub, rotation_days=30, heading="**Accepted.**")
+    text = comments.accepted(sub, rotation_days=30)
     assert "Both sides are pinned, so this runs once." in text
     assert "Comment `/rerun` to run it again." in text

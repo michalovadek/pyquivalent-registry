@@ -6,6 +6,7 @@ read from the form template itself (``comparison.yml``) so the parser cannot dri
 
 from __future__ import annotations
 
+import ast
 import functools
 import re
 import symtable
@@ -25,9 +26,7 @@ NO_RESPONSE = "_No response_"
 
 # Form fields that must be filled in, with the wording used when they are not.
 _REQUIRED = {
-    "a_language": "Side A language is empty",
     "a_code": "Side A code is empty",
-    "b_language": "Side B language is empty",
     "b_code": "Side B code is empty",
     "data": "Data is empty",
 }
@@ -112,19 +111,52 @@ def _split(
 
 def _clean(lines: list[str]) -> str:
     """Trim blank edges, map ``_No response_`` to empty, strip one surrounding code fence."""
+    return _unfence(lines)[0]
+
+
+def _unfence(lines: list[str]) -> tuple[str, str | None]:
+    """``_clean``'s text, and what the fence it took off names (None: there was no fence)."""
     while lines and not lines[0].strip():
         lines = lines[1:]
     while lines and not lines[-1].strip():
         lines = lines[:-1]
     text = "\n".join(lines)
     if text.strip() == NO_RESPONSE:
-        return ""
+        return "", None
     if len(lines) >= 2:
         m = _FENCE_OPEN.match(lines[0])
         last = lines[-1].strip()
         if m and last and set(last) == {m.group(1)[0]} and len(last) >= len(m.group(1)):
-            return "\n".join(lines[1:-1])
-    return text
+            return "\n".join(lines[1:-1]), lines[0].strip().lstrip("`~").strip().lower()
+    return text, None
+
+
+_LANGUAGES = {"r": "r", "python": "python", "py": "python"}
+_PYTHON_LINE = re.compile(r"^(?:async def|class|def|from|import)\s", re.MULTILINE)
+_R_CODE = re.compile(r"\bfunction\s*\(|\\\(|<-|^library\(", re.MULTILINE)
+
+
+def _code(lines: list[str]) -> tuple[str, str | None]:
+    """A side's code without its fence, and the language the fence names. The form fences
+    what is pasted as ``text``; the author's own fence may be inside that one."""
+    text, tag = _unfence(lines)
+    if tag == "text":
+        inner, typed = _unfence(text.split("\n"))
+        if typed is not None:
+            text, tag = inner, typed
+    return text, _LANGUAGES.get(tag or "")
+
+
+def language_of(code: str) -> str | None:
+    """``"r"`` or ``"python"``, or None when the code shows neither or could be both. An R side
+    always has a function in it, and a Python side a ``def`` or an ``import``."""
+    python, r = _PYTHON_LINE.search(code), _R_CODE.search(code)
+    if python and r:  # such as R code in a Python string
+        try:
+            ast.parse(code)
+        except (SyntaxError, ValueError):
+            return None
+    return "python" if python else "r" if r else None
 
 
 def parse_issue_body(body: str, *, template: Path | None = None) -> ParsedIssue:
@@ -151,6 +183,15 @@ def parse_issue_body(body: str, *, template: Path | None = None) -> ParsedIssue:
         return parsed
     parsed.problems.extend(found)
     parsed.fields = {fid: _clean(sections.get(fid, [])) for fid in labels}
+    for side in ("a", "b"):
+        code, language = _code(sections.get(f"{side}_code", []))
+        parsed.fields[f"{side}_code"] = code
+        parsed.fields[f"{side}_language"] = language or language_of(code) or ""
+        if code and not parsed.fields[f"{side}_language"]:
+            parsed.problems.append(
+                f"I cannot tell whether the Side {side.upper()} code is R or Python. Please put it "
+                "in a fenced block that names the language, r or python"
+            )
     options = field_options(template)
     for fid, allowed in options.items():
         value = parsed.fields.get(fid, "")
@@ -329,8 +370,8 @@ def to_submission(parsed: ParsedIssue, *, title: str) -> tuple[Submission | None
     raw: dict[str, Any] = {
         "title": title,
         "os": checked(f.get("os", "")) or ["linux"],
-        "a": {"language": f["a_language"].lower(), "code": f["a_code"]},
-        "b": {"language": f["b_language"].lower(), "code": f["b_code"]},
+        "a": {"language": f["a_language"], "code": f["a_code"]},
+        "b": {"language": f["b_language"], "code": f["b_code"]},
         "data": data,
     }
     if f.get("advanced"):

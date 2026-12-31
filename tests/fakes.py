@@ -73,6 +73,7 @@ class FakeGitHub:
         self.clock: datetime | None = None  # when set, comments the client posts get this time
         self.truncate_comments = False
         self.truncated_issues: set[int] = set()  # list_comments raises GitHubTruncated for these
+        self.hidden: list[int] = []  # ids of comments folded away
         self.writes: list[str] = []  # write calls in order (not enable_workflow)
         self._next_comment = 1
 
@@ -115,6 +116,14 @@ class FakeGitHub:
                 continue
             out.append(self.get_issue(n))
         return out
+
+    def update_issue(self, number: int, body: str) -> None:
+        self.writes.append("update_issue")
+        self.issues[number]["body"] = body
+
+    def hide_comment(self, comment: dict[str, Any]) -> bool:
+        self.hidden.append(comment["id"])
+        return True
 
     def add_labels(self, issue: int, labels: list[str]) -> None:
         self.writes.append("add_labels")

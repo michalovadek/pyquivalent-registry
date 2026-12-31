@@ -8,19 +8,22 @@ registry gives no verdicts.
 
 ## How a comparison is run
 
-A comparison is submitted through an issue form. The form asks for each side's code, the data
-and the operating systems to run on. An optional box takes the other settings of a
-[comparison file](https://github.com/michalovadek/pyquivalent/blob/main/docs/submissions.md),
-such as package versions.
+A comparison is submitted through an issue form. Only each side's code is required, in R or
+Python. The form also takes the data, the sizes and the operating systems to run on. An
+optional box takes the other settings of a [comparison
+file](https://github.com/michalovadek/pyquivalent/blob/main/docs/submissions.md), such as
+package versions.
 
 A workflow checks the submission and saves a copy in `submissions/` without running any of
-its code. A scheduler then starts a run on each requested operating system. Each run has
+its code. The issue then opens with the code of both sides, above the form as it was
+submitted. A scheduler then starts a run on each requested operating system. Each run has
 three jobs. The first runs the submitted code and holds no permissions. The second compares
-the two sides' outputs and runs no submitted code. The third checks the record, commits it to
-`records/`, posts its summary on the issue and starts a rebuild of the site. The summary is
-the one `pyquivalent run` prints.
-[Reading a record](https://github.com/michalovadek/pyquivalent/blob/main/docs/records.md)
-explains it. If one of the three jobs fails, a fourth queues the run again. A run is tried up to
+the two sides' outputs and runs no submitted code. The third checks the record, commits it
+to `records/`, updates the results on the issue and starts a rebuild of the site. The
+results are one table with the latest run on each operating system, followed by the summary
+that `pyquivalent run` prints for each. [Reading a
+record](https://github.com/michalovadek/pyquivalent/blob/main/docs/records.md) explains the
+summary. If one of the three jobs fails, a fourth queues the run again. A run is tried up to
 three times a day.
 
 A submission runs once if each side names its packages and pins all of them to exact versions

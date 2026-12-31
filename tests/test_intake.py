@@ -5,15 +5,15 @@ from datetime import timedelta
 
 from fakes import BOT_LOGIN, NOW, body, make_issue
 from fakes import fake as setup
-from pyq_registry import config, intake
+from pyq_registry import config, intake, post
 from pyq_registry.comments import MARKER
 from pyq_registry.state import read_snapshot
 
 CFG = config.RegistryConfig()
 
 
-def go(gh, issue, root, *, cfg=CFG, apply=True):
-    event = {"action": "opened", "issue": gh.get_issue(issue["number"])}
+def go(gh, issue, root, *, cfg=CFG, apply=True, action="opened"):
+    event = {"action": action, "sender": issue["user"], "issue": gh.get_issue(issue["number"])}
     res = intake.prepare(event, gh, repo_root=root, cfg=cfg, now=NOW)
     if apply:
         intake.apply(res, gh)
@@ -38,20 +38,9 @@ def test_accept_writes_snapshot_labels_and_a_summary(tmp_path):
     assert gh.labels[7] == {"pyq:submission", "pyq:queued"}
     assert "pyq:queued" in res.labels_add
     md = res.comment_md
-    assert MARKER in md and "panel/v1" in md
+    assert MARKER in md and "**Queued.**" in md
     assert gh.find_bot_comment(7, MARKER)["body"] == md
-    assert "fixest" in md and "pyfixest" in md
-    assert "feols" not in md and "def run" not in md  # no raw code
-    assert "10,000" in md and "linux" in md
     assert "latest" in md.lower()  # unpinned: tracking
-
-
-def test_pinned_is_described(tmp_path):
-    issue = make_issue(1, text=body("valid_advanced.md"))
-    gh = setup(issue)
-    md = go(gh, issue, tmp_path).comment_md
-    assert "pyfixest==0.30.0" not in md  # versions stripped from names
-    assert "pinned" in md.lower()
 
 
 def test_not_from_form(tmp_path):
@@ -97,16 +86,29 @@ def test_young_account(tmp_path):
     assert not (tmp_path / "submissions").exists()
 
 
-def test_a_side_without_packages_says_so(tmp_path):
-    base_r = body().replace(
-        "library(fixest)\nfunction(data) broom::tidy(feols(", "function(data) (lm("
-    )
-    issue = make_issue(5, text=base_r)
+def test_an_accepted_form_becomes_the_comparison_with_the_form_below(tmp_path):
+    issue = make_issue(5)
     gh = setup(issue)
     assert go(gh, issue, tmp_path).status == "accepted"
-    text = gh.comments[5][0]["body"]
-    assert "- **Side A** (r): no packages\n" in text
-    assert "- **Side B** (python): `pyfixest` — latest release\n" in text
+    shown = gh.issues[5]["body"]
+    assert shown.startswith("**A · R**\n\n```r\nlibrary(fixest)")
+    assert post.original(shown) == body()
+    # the bot's own edit is no new submission
+    assert go(gh, gh.get_issue(5), tmp_path, action="edited").status == "ignored"
+
+
+def test_a_form_edited_meanwhile_or_refused_stays_as_it_is(tmp_path):
+    issue = make_issue(5)
+    gh = setup(issue)
+    res = intake.prepare({"action": "opened", "issue": dict(issue)}, gh, repo_root=tmp_path,
+                         cfg=CFG, now=NOW)  # fmt: skip
+    gh.issues[5]["body"] = body() + "\nP.S."
+    intake.apply(res, gh)
+    assert gh.issues[5]["body"] == body() + "\nP.S." and "update_issue" not in gh.writes
+    bad = make_issue(6, text=body().replace("panel/v1", "my/own"))
+    gh = setup(bad)
+    assert go(gh, bad, tmp_path).status == "invalid"
+    assert gh.issues[6]["body"] == bad["body"] and "update_issue" not in gh.writes
 
 
 def test_status_comment_updated_not_duplicated(tmp_path):
@@ -118,7 +120,7 @@ def test_status_comment_updated_not_duplicated(tmp_path):
     res = go(gh, gh.issues[6], tmp_path)
     assert res.status == "accepted"
     assert len(gh.comments[6]) == 1
-    assert "panel/v1" in gh.comments[6][0]["body"]
+    assert "**Queued.**" in gh.comments[6][0]["body"]
     assert gh.labels[6] == {"pyq:submission", "pyq:queued"}  # exactly one state label
 
 
@@ -152,6 +154,7 @@ def test_size_limits(tmp_path):
     gh = setup(issue)
     assert go(gh, issue, tmp_path).status == "accepted"  # at the limit
     cfg = config.RegistryConfig(max_rows=50_000)
+    issue = make_issue(14, text=big)
     res = go(setup(issue), issue, tmp_path / "x", cfg=cfg)
     assert res.status == "invalid" and "50,000" in res.comment_md
     mac = big.replace("- [ ] macos", "- [x] macos")
@@ -188,13 +191,6 @@ def test_ref_names():
     assert ref_name("url::https://example.test/src/fixest_0.12.tar.gz", "r") == "fixest"
     assert ref_name("https://codeload.github.com/o/repo/tar.gz/" + "a" * 40, "r") == "repo"
     assert ref_name("lrberge/fixest@v0.12", "r") == "fixest"
-
-
-def test_title_is_code_spanned(tmp_path):
-    issue = make_issue(32, title="[click](http://evil) ![x](y) @octocat #123 `a`")
-    gh = setup(issue)
-    md = go(gh, issue, tmp_path).comment_md
-    assert "`[click](http://evil) ![x](y) @​octocat #123 'a'`" in md
 
 
 # ----------------------------------------------------------------- /rerun
@@ -253,7 +249,7 @@ def test_rerun_keeps_results_block_and_edits_only_its_own(tmp_path):
     assert "RESULTS: agree to 1e-9" in status["body"]
     assert status["body"].count("<!-- pyq-rerun -->") == 1
     assert "Rerun 2 queued" in status["body"] and "Rerun 1 queued" not in status["body"]
-    assert "**Accepted.** Queued" in status["body"]  # original block kept verbatim
+    assert "**Queued.** The results" in status["body"]  # original block kept verbatim
 
 
 def test_rerun_without_status_comment_does_not_say_queued_heading(tmp_path):
@@ -261,7 +257,7 @@ def test_rerun_without_status_comment_does_not_say_queued_heading(tmp_path):
     gh.comments[1] = []
     rerun(gh, 1, "/rerun", root=tmp_path)
     (status,) = bot_comments(gh, 1)
-    assert "Queued to run" not in status["body"] and "pyq-rerun" in status["body"]
+    assert "**Queued.**" not in status["body"] and "pyq-rerun" in status["body"]
 
 
 def test_rerun_while_running_keeps_label(tmp_path):

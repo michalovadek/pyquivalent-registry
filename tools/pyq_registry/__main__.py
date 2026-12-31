@@ -123,7 +123,7 @@ def _settle(ctx: Ctx, n: int, labels: set[str], bots: list[dict[str, Any]]) -> b
     no free slot for it). False while a run is still out. The caller reads ``labels`` before
     the bot's comments ``bots``: a dispatch posts its marker before it sets ``pyq:running``,
     so the comments hold the marker of every run the label stands for."""
-    from . import runflow, state
+    from . import runflow, schedule, state
 
     runs = state.load_history(ctx.repo, str(n)).get(str(n), [])
     if not runflow.all_done(bots, {r.idempotency_key for r in runs}):
@@ -132,6 +132,10 @@ def _settle(ctx: Ctx, n: int, labels: set[str], bots: list[dict[str, Any]]) -> b
     ran = {r.os for r in runs if r.trigger in state.BASE_TRIGGERS}
     waiting = sorted(set(submission.os) - ran) if submission is not None else []
     _set_state(ctx.gh, n, labels, "queued" if waiting else "done")
+    if not waiting:  # what was given up for a day has run since
+        for c in bots:
+            if schedule.CAP_MARKER in str(c.get("body", "")):
+                _hide(ctx, c)
     _say(f"issue {n}: queued for {', '.join(waiting)}" if waiting else f"issue {n}: done")
     return True
 
@@ -254,11 +258,17 @@ def _apply(ctx: Ctx) -> int:
 # ------------------------------------------------------------------ reaper and scheduler
 
 
+def _hide(ctx: Ctx, comment: dict[str, Any]) -> None:
+    """Fold away a comment that only the registry needs."""
+    if not ctx.gh.hide_comment(comment):
+        _say(f"::warning::could not fold away comment {comment.get('id')}")
+
+
 def _requeue(ctx: Ctx, n: int, labels: set[str], what: str, markers: list[str]) -> None:
     """Requeue issue ``n``: ``pyq:queued`` and one comment saying ``what`` happened, with the
     attempt marker (and finalize's terminal marker) in ``markers``."""
     _set_state(ctx.gh, n, labels, "queued")
-    ctx.gh.create_comment(n, "\n".join([*markers, f"{what} {REQUEUED_TEXT}"]))
+    _hide(ctx, ctx.gh.create_comment(n, "\n".join([*markers, f"{what} {REQUEUED_TEXT}"])))
     _say(f"requeued {n}")
 
 
@@ -388,6 +398,7 @@ def _post_marker(ctx: Ctx, n: int, line: str, cache: dict[int, list[dict[str, An
     found = schedule.marker_comments(cache[n])
     if not found:
         cache[n].append(ctx.gh.create_comment(n, schedule.with_marker(None, line)))
+        _hide(ctx, cache[n][-1])
         return
     found[0]["body"] = schedule.with_marker(found[0]["body"], line)
     ctx.gh.update_comment(found[0]["id"], found[0]["body"])
@@ -582,7 +593,6 @@ def _commit(ctx: Ctx) -> int:
         "trigger": d.trigger,
         "request": d.request,
         "published": res.published,
-        "comment": res.comment,
         "paths": [p.relative_to(ctx.repo).as_posix() for p in res.paths],
         "problems": res.problems,
     }
@@ -600,6 +610,8 @@ def _commit(ctx: Ctx) -> int:
 
 def _commit_apply(ctx: Ctx) -> int:
     from . import comments, runflow
+    from .resolve import load_snapshot
+    from .state import latest_records, load_history
 
     try:
         doc = json.loads(Path(ctx.args.result).read_text(encoding="utf-8"))
@@ -613,17 +625,20 @@ def _commit_apply(ctx: Ctx) -> int:
     n, gh = int(sid), ctx.gh
     labels = label_names(gh.get_issue(n))  # labels before comments: see _settle
     bots = ctx.bot_comments(n)
-    md = runflow.results_md(
-        os_name, bool(doc["published"]), str(doc["comment"]), runflow.site_url(ctx.env)
-    )
+    runs = load_history(ctx.repo, sid).get(sid, [])
+    latest, held = latest_records(runs)
+    waiting = [x for x in load_snapshot(ctx.repo, sid).os if x not in latest]
+    page = f"{runflow.site_url(ctx.env).rstrip('/')}/s/{sid}/"
+    link = page if any(r.published for r in runs) else ""
+    md = comments.results(latest, link, waiting=waiting, held=held)
     status = next((c for c in bots if comments.MARKER in str(c.get("body", ""))), None)
+    body = comments.with_results(status["body"] if status else comments.MARKER + "\n", md)
+    if doc.get("trigger") == "rerun" and doc.get("published"):
+        body = comments.without_rerun(body, str(doc.get("request") or ""))
     if status is not None:
-        body = comments.with_os_results(status["body"], os_name, md)
-        if doc.get("trigger") == "rerun" and doc.get("published"):
-            body = comments.with_rerun_ran(body, str(doc.get("request") or ""))
         gh.update_comment(status["id"], body)
     else:
-        gh.create_comment(n, comments.with_os_results(comments.MARKER + "\n", os_name, md))
+        gh.create_comment(n, body)
     if state_of_labels(labels) == "running":
         _settle(ctx, n, labels, bots)
     # The run's slot is free: what waits for one need not wait for the scheduler's cron,

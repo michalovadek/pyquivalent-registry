@@ -161,6 +161,7 @@ def test_rerun_comment_through_intake_then_apply(tmp_path):
     assert cli(["intake-apply", "--repo", str(repo), "--result", str(res)], gh, env) == 0
     assert gh.labels[1] == {"pyq:submission", "pyq:queued"}
     assert "Rerun 1 queued" in gh.find_bot_comment(1, comments.MARKER)["body"]
+    assert gh.hidden == [c["id"]]  # the request is handled: folded away
     assert gh.dispatched == [("scheduler.yml", "main", {})]
 
 
@@ -491,11 +492,15 @@ def test_commit_places_files_then_apply_updates_the_issue(tmp_path):
     assert (repo / "records" / "1" / "1" / f"{RID}.json").is_file()
     assert gh.writes == []
 
+    bot_comment(gh, 1, f"No machine was free. {schedule.CAPPED_COMMENT}\n\n{schedule.CAP_MARKER}")
+    notice = gh.comments[1][-1]["id"]
     gh.calls.clear()
+    gh.hidden.clear()
     assert cli(["commit-apply", "--repo", str(repo), "--result", str(res)], gh, env) == 0
     assert gh.calls.index("get_issue") < gh.calls.index("list_comments")  # labels first
+    assert gh.hidden == [notice]  # it has run now
     text = gh.find_bot_comment(1, comments.MARKER)["body"]
-    assert "Accepted" not in text and "**Windows**" in text and f"run {RID} (new)" in text
+    assert "Accepted" not in text and "\n  windows " in text and f"run {RID} (new)" in text
     assert "differ by at most" in text and "3 of 3" in text  # the engine's report
     assert f"{SITE}/s/1/" in text and "{site_url}" not in text
     assert gh.labels[1] == {"pyq:submission", "pyq:done"}
@@ -525,7 +530,8 @@ def test_commit_apply_waits_for_every_os_of_the_dispatch(tmp_path):
     assert cli(["commit", *args2, "--artifact", str(art2)], gh, env2) == 0
     assert cli(["commit-apply", *args2], gh, env2) == 0
     text = gh.find_bot_comment(1, comments.MARKER)["body"]
-    assert "**Windows**" in text and "**Linux**" in text and RID in text and other_rid in text
+    assert "\n  linux " in text and "\n  windows " in text and text.count("size   differ by") == 3
+    assert RID in text and other_rid in text
     assert gh.labels[1] == {"pyq:submission", "pyq:done"}
 
 
@@ -950,27 +956,16 @@ def test_one_spammed_issue_does_not_stop_reap_or_schedule(tmp_path):
     assert gh2.dispatched == []
 
 
-def test_commit_apply_names_the_system_and_says_when_a_run_is_held_back():
-    md = runflow.results_md(
-        "macos", True, "```text\n{site_url}\n```\n\n{site_url}/s/1/\n", SITE + "/"
-    )
-    # a placeholder inside the report is the report's own text
-    assert md == f"**macOS**\n\n```text\n{{site_url}}\n```\n\n{SITE}/s/1/"
-    # a run held back is on no page, so there is nothing to link to
-    held = runflow.results_md("linux", False, "x\n\nFull record: {site_url}/s/1/\n", SITE)
-    assert held.startswith("**Linux**\n\nHeld back: ") and held.endswith("\n\nx")
-
-
-def test_commit_apply_says_the_rerun_ran(tmp_path):
-    """A rerun's published record turns its "Rerun N queued" line into "Rerun N ran"; a
-    held-back record, or a record of another request, leaves the line as it is."""
-    repo = tmp_path / "repo"
+def test_a_rerun_that_ran_is_no_longer_announced(tmp_path):
+    """A rerun's published record removes its "Rerun N queued" line; a held-back record, or a
+    record of another request, leaves it."""
+    repo = accept(tmp_path, fake(make_issue(1)), 1)
     res = tmp_path / "commit.json"
 
     def apply(request: str, published: bool) -> str:
         res.write_text(json.dumps({"submission_id": "1", "run_id": RID, "os": "linux",
                                    "trigger": "rerun", "request": request,
-                                   "published": published, "comment": "**Results**",
+                                   "published": published,
                                    "paths": [], "problems": []}), encoding="utf-8")  # fmt: skip
         assert cli(["commit-apply", "--repo", str(repo), "--result", str(res)], gh,
                    environ(tmp_path)) == 0  # fmt: skip
@@ -984,7 +979,7 @@ def test_commit_apply_says_the_rerun_ran(tmp_path):
     assert "**Rerun 2 queued**" in apply("2", published=False)  # held back: not served
     assert "**Rerun 2 queued**" in apply("1", published=True)  # an older request
     body = apply("2", published=True)
-    assert "queued" not in body and "**Rerun 2 ran**; its results are above." in body
+    assert "Rerun 2" not in body and comments.RERUN_OPEN not in body
 
 
 # ------------------------------------------------------------------ odd states and stops

@@ -1,7 +1,3 @@
-### Side A language
-
-python
-
 ### Side A code
 
 ```python
@@ -12,10 +8,6 @@ def run(data):
 """
     return data.describe()
 ```
-
-### Side B language
-
-r
 
 ### Side B code
 

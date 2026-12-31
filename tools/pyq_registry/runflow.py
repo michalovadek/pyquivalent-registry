@@ -18,15 +18,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .comments import esc
+from .comments import OSES, esc
 from .config import RegistryConfig
 from .schedule import latest_dispatches, run_time
 from .schema import safe_id
 from .state import utc
 
 TRIGGERS = ("new", "rerun", "retry", "rotation")
-OSES = ("linux", "windows", "macos")
-OS_TEXT = {"linux": "Linux", "windows": "Windows", "macos": "macOS"}
 # Linux runs every process of a side as a systemd unit of its own user (the engine's
 # --sandbox systemd); macOS and Windows runners have one user for everything, and their
 # records say so.
@@ -227,27 +225,6 @@ def check_tree(root: Path, limit: int) -> tuple[int, list[str]]:
     if total > limit:
         problems.append(f"{total:,} bytes in all, over the limit of {limit:,}")
     return total, problems
-
-
-RECORD_LINK = "\n\nFull record: "
-
-
-def results_md(os_name: str, published: bool, comment: str, site_url: str) -> str:
-    """The status comment section of one finished run. ``comment`` is
-    ``PlaceResult.comment``, safe as it is; its ``{site_url}`` placeholder is filled in
-    here. The report in it names the run and its trigger."""
-    lines = [f"**{OS_TEXT[os_name]}**", ""]
-    if not published:
-        lines += [
-            "Held back: this run could not install or fetch its sources. It is tried again "
-            "on a later day and published only if the same happens then.",
-            "",
-        ]
-        comment = comment.rpartition(RECORD_LINK)[0] or comment  # it has no page to link to
-    # only the last placeholder is ours: the report before it may hold the same text
-    url = site_url.rstrip("/")
-    lines.append(url.join(comment.rsplit("{site_url}", 1)).strip("\n"))
-    return "\n".join(lines)
 
 
 def all_done(bot_comments: list[dict[str, Any]], committed_keys: set[str]) -> bool:

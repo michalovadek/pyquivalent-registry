@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,6 +45,7 @@ class RunSummary:
     outcome_class: str
     published: bool = True
     request: str | None = None  # rerun request number, from the sidecar
+    path: Path | None = None  # its record's file
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,7 @@ def load_history(repo_root: Path, submission_id: str | None = None) -> dict[str,
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
                 s = run_summary(record, published=published, request=_request(path))
+                s = replace(s, path=path)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 warnings.warn(f"skipped unreadable record {path}: {e!r}", stacklevel=2)
                 continue
@@ -156,6 +158,22 @@ def load_history(repo_root: Path, submission_id: str | None = None) -> dict[str,
     for runs in out.values():
         runs.sort(key=lambda r: (r.finished, r.run_id))
     return out
+
+
+def latest_records(runs: list[RunSummary]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """What to show of a submission's runs (``load_history``): each operating system's record,
+    and the systems whose newest run was held back. Such a run is shown only where no other
+    run has been published: its failure may pass."""
+    shown: dict[str, RunSummary] = {}
+    newest: dict[str, RunSummary] = {}
+    for r in runs:  # oldest first
+        newest[r.os] = r
+        if r.published or not (r.os in shown and shown[r.os].published):
+            shown[r.os] = r
+    records = {
+        os: json.loads(r.path.read_text(encoding="utf-8")) for os, r in shown.items() if r.path
+    }
+    return records, [os for os, r in newest.items() if not r.published]
 
 
 def load_submissions(repo_root: Path) -> dict[str, SubmissionInfo]:

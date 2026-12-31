@@ -129,6 +129,23 @@ class GitHub:
     def update_comment(self, comment_id: int, body: str) -> dict[str, Any]:
         return self._request("PATCH", self._r(f"/issues/comments/{comment_id}"), {"body": body})
 
+    def update_issue(self, number: int, body: str) -> None:
+        """Replace the issue's first post."""
+        self._request("PATCH", self._r(f"/issues/{number}"), {"body": body})
+
+    def hide_comment(self, comment: dict[str, Any]) -> bool:
+        """Fold a comment away as resolved; it stays readable, here and on GitHub. Only looks
+        depend on it, so a failure is no error: False."""
+        query = (
+            "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: RESOLVED}) "
+            "{ minimizedComment { isMinimized } } }"
+        )
+        body = {"query": query, "variables": {"id": comment.get("node_id")}}
+        try:
+            return "errors" not in (self._request("POST", "/graphql", body) or {"errors": 1})
+        except GitHubError:
+            return False
+
     def find_bot_comment(self, issue: int, marker: str) -> dict[str, Any] | None:
         """The first comment by our bot login that contains ``marker``."""
         for c in self.list_comments(issue):

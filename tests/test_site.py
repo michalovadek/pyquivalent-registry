@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from pyq_registry.site import build
-from pyquivalent.summary import format_summary
+from pyquivalent.summary import format_summary, format_systems
 
 FIX = Path(__file__).parent / "fixtures" / "records"
 NOW = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
@@ -113,9 +113,10 @@ def test_build_creates_pages(repo: Path, tmp_path: Path) -> None:
     assert "12th Gen Intel" in run_page and "12.4 ± 1.4 ms" in run_page
     assert "8 of 12" in run_page and "only returned by B" in run_page
     assert json.loads(text(out, f"r/{fx['run']['id']}/record.json")) == fx
-    # the submission's page has the report of its latest run on each system
+    # the submission's page has one table for all systems and each latest run's report
     sub_page = text(out, f"s/{fx['submission']['id']}/index.html")
-    assert "<h2>Result on Windows</h2>" in sub_page
+    assert html.escape(format_systems({"windows": fx})) in sub_page
+    assert "<summary>Full report on Windows</summary>" in sub_page
     assert html.escape(format_summary(fx)) in sub_page
 
 
