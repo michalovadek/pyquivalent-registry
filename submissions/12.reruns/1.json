@@ -1,0 +1,61 @@
+{
+  "author": "michalovadek",
+  "content_hash": "sha256:b5f94d49235234b8836f7584859c81a3d1a2f0667f649dbe1bc90a325efcade0",
+  "created_at": "2026-12-31T12:14:21.658612+00:00",
+  "id": "12",
+  "issue": 12,
+  "rerun": 1,
+  "submission": {
+    "a": {
+      "code": "extract <- function(fit) {\n  s <- coef(summary(fit))\n  data.frame(term = rownames(s), estimate = s[, 1], std_error = s[, 2],\n             t_value = s[, 3], p_value = s[, 4], row.names = NULL)\n}\nfunction(data) lm(y ~ x1 + x2, data = data)",
+      "environment": null,
+      "frame": null,
+      "inferred": [],
+      "language": "r",
+      "packages": [],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "b": {
+      "code": "import pingouin as pg\n\n\ndef run(data):\n    return pg.linear_regression(data[[\"x1\", \"x2\"]], data[\"y\"])\n\n\ndef extract(fit):\n    return fit[[\"names\", \"coef\", \"se\", \"T\", \"pval\"]].set_axis(\n        [\"term\", \"estimate\", \"std_error\", \"t_value\", \"p_value\"], axis=1\n    )",
+      "environment": null,
+      "frame": "pandas",
+      "inferred": [],
+      "language": "python",
+      "packages": [
+        "pingouin @ git+https://github.com/raphaelvallat/pingouin"
+      ],
+      "python": null,
+      "r": null,
+      "seed": 12345,
+      "stochastic": false,
+      "threads": null
+    },
+    "compare": {
+      "column_map": {},
+      "keys": null,
+      "order_matters": false,
+      "preset": "statistics"
+    },
+    "data": {
+      "generator": "cross_section/v1",
+      "params": {},
+      "seed": 1,
+      "sizes": [
+        1000,
+        10000
+      ]
+    },
+    "description": "Linear regression, with pingouin installed from its GitHub repository.",
+    "os": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "title": "Comparison: OLS with R lm and pingouin from GitHub",
+    "variation_of": null
+  }
+}
