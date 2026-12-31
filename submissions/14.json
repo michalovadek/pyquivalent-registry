@@ -1,0 +1,71 @@
+{
+  "a": {
+    "code": "library(mirt)\n\nextract <- function(result) {\n  fit <- result$fit\n  bills <- coef(fit, IRTpars = TRUE, printSE = TRUE)\n  bills <- bills[names(bills) != \"GroupPars\"]\n  points <- fscores(fit, full.scores.SE = TRUE)\n  list(\n    bills = data.frame(bill = names(bills), t(sapply(bills, function(x) {\n      c(discrimination = x[1, \"a\"], discrimination_se = x[2, \"a\"],\n        difficulty = x[1, \"b\"], difficulty_se = x[2, \"b\"])\n    })), row.names = NULL),\n    members = data.frame(member = result$members, ideal_point = points[, 1], posterior_sd = points[, 2]),\n    fit = data.frame(quantity = \"log_likelihood\", value = extract.mirt(fit, \"logLik\"))\n  )\n}\n\n# units are members, periods are bills, y is the vote\nfunction(data) {\n  votes <- tapply(data$y, list(data$unit, data$period), sum)\n  fit <- mirt(votes, 1, \"2PL\", quadpts = 61, TOL = 1e-8, SE = TRUE, verbose = FALSE,\n              technical = list(NCYCLES = 5000))\n  list(fit = fit, members = rownames(votes))\n}",
+    "environment": null,
+    "frame": null,
+    "inferred": [],
+    "language": "r",
+    "packages": [
+      "mirt"
+    ],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": 1
+  },
+  "author": "michalovadek",
+  "b": {
+    "code": "import mirt\nimport pandas as pd\n\n\n# units are members, periods are bills, y is the vote\ndef run(data):\n    votes = data.pivot(index=\"unit\", columns=\"period\", values=\"y\").astype(int)\n    votes.columns = votes.columns.astype(str)\n    fit = mirt.fit_mirt(votes, model=\"2PL\", n_quadpts=61, tol=1e-8, max_iter=5000)\n    return fit, votes\n\n\ndef extract(result):\n    fit, votes = result\n    points = mirt.fscores(fit, votes, n_quadpts=61)\n    return {\n        \"bills\": fit.coef_with_se().rename_axis(\"bill\").reset_index(),\n        \"members\": pd.DataFrame({\n            \"member\": votes.index.astype(str),\n            \"ideal_point\": points.theta.ravel(),\n            \"posterior_sd\": points.standard_error.ravel(),\n        }),\n        \"fit\": pd.DataFrame({\"quantity\": [\"log_likelihood\"], \"value\": [fit.log_likelihood]}),\n    }",
+    "environment": null,
+    "frame": "pandas",
+    "inferred": [
+      "pandas"
+    ],
+    "language": "python",
+    "packages": [
+      "mirt"
+    ],
+    "python": null,
+    "r": null,
+    "seed": 12345,
+    "stochastic": false,
+    "threads": 1
+  },
+  "compare": {
+    "column_map": {},
+    "keys": null,
+    "order_matters": false,
+    "preset": "statistics"
+  },
+  "content_hash": "sha256:3b8ea8bb4d17e43c770d4cc71926093c1b8b7688237b09dfa9a11ec85dd65771",
+  "created_at": "2026-12-31T15:52:23Z",
+  "data": {
+    "generator": "panel/v1",
+    "params": {
+      "outcome": {
+        "coef": {
+          "x1": 0.0,
+          "x2": 0.0
+        },
+        "model": "logit"
+      },
+      "periods": 20
+    },
+    "seed": 1,
+    "sizes": [
+      10000,
+      100000
+    ]
+  },
+  "description": "A one-dimensional two-parameter logistic IRT model, fitted by marginal maximum likelihood. Units are members, periods are bills and y is the vote.",
+  "id": "14",
+  "issue": 14,
+  "os": [
+    "linux",
+    "windows",
+    "macos"
+  ],
+  "title": "Comparison: ideal points from simulated votes with R mirt and Python mirt",
+  "variation_of": null
+}
