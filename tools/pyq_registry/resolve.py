@@ -2,17 +2,15 @@
 
 The runner job calls this as its trusted step, before any submitted code runs: a branch or
 tag named in a submission becomes the exact commit it pointed to, so the record says what
-ran and the install fetches one fixed tarball. The lookups go through ``github.GitHub``.
+ran and the install fetches one fixed commit. The lookups go through ``github.GitHub``.
 
 Forms handled (anything else is left exactly as given and installed as given):
 
 - Python ``name[extras] @ git+https://github.com/owner/repo[.git][@ref][#fragment]`` becomes
-  ``name[extras] @ https://codeload.github.com/owner/repo/tar.gz/<sha>[#fragment]``.
+  ``name[extras] @ git+https://github.com/owner/repo@<sha>[#fragment]``. It stays a git
+  install, not a tarball: some packages take their version from the git history.
 - R ``github::owner/repo[/subdir][@ref]`` and ``git::https://github.com/owner/repo[.git][@ref]``
-  (each also with pak's ``name=`` prefix) become ``github::owner/repo[/subdir]@<sha>``. pak's
-  own form is kept for R because the engine reads an R package's name from its ref, and a
-  ``url::`` tarball ref would lose it (the name would then be inferred again from the code
-  and pak would see two refs for one package).
+  (each also with pak's ``name=`` prefix) become ``github::owner/repo[/subdir]@<sha>``.
 
 A ref that GitHub does not know is left as given and noted (the install then reports it as a
 package that could not be installed). A lookup that fails for another reason (rate limit,
@@ -67,10 +65,6 @@ def _safe_parts(owner: str, repo: str, sub: str = "") -> bool:
     return repo not in (".", "..") and ".." not in sub and not repo.startswith(".")
 
 
-def tarball(owner: str, repo: str, sha: str) -> str:
-    return f"https://codeload.github.com/{owner}/{repo}/tar.gz/{sha}"
-
-
 class _Lookup:
     """Caches lookups so that one ref is asked for once."""
 
@@ -109,13 +103,13 @@ def _resolve_ref(ref: str, language: str, lookup: _Lookup) -> tuple[str, dict] |
         return None
     sha = lookup(m["owner"], m["repo"], m["ref"])
     if sha is None:
-        return ref, {"sha": None, "tarball": None, "note": "not found on GitHub"}
-    url = tarball(m["owner"], m["repo"], sha)
+        return ref, {"sha": None, "note": "not found on GitHub"}
     if language == "python":
-        return f"{m['name']} @ {url}{m['frag'] or ''}", {"sha": sha, "tarball": url}
+        url = f"git+https://github.com/{m['owner']}/{m['repo']}@{sha}"
+        return f"{m['name']} @ {url}{m['frag'] or ''}", {"sha": sha}
     sub = m.groupdict().get("sub") or ""
     new = f"{m['pre'] or ''}github::{m['owner']}/{m['repo']}{sub}@{sha}"
-    return new, {"sha": sha, "tarball": url}
+    return new, {"sha": sha}
 
 
 def resolve_side(side: Side, refs: Refs | _Lookup, name: str = "a") -> tuple[Side, list[dict]]:

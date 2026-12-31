@@ -1,4 +1,4 @@
-"""resolve: git references become commit SHAs (and codeload tarballs) before a run."""
+"""resolve: git references become commit SHAs before a run."""
 
 from __future__ import annotations
 
@@ -20,30 +20,28 @@ def side(language: str, *packages: str) -> Side:
     return Side(language=language, code=code, packages=tuple(packages), inferred=())  # type: ignore[arg-type]
 
 
-def test_python_git_ref_becomes_a_codeload_tarball():
+def test_python_git_ref_is_pinned_to_its_commit():
     stub = StubRefs({("py-econometrics", "pyfixest", "main"): SHA})
     ref = "pyfixest @ git+https://github.com/py-econometrics/pyfixest@main"
     new, entries = resolve.resolve_side(side("python", ref, "numpy"), stub, "b")
-    tarball = f"https://codeload.github.com/py-econometrics/pyfixest/tar.gz/{SHA}"
-    assert new.packages == (f"pyfixest @ {tarball}", "numpy")
-    assert entries == [
-        {"side": "b", "ref": ref, "resolved": f"pyfixest @ {tarball}", "sha": SHA,
-         "tarball": tarball},
-    ]  # fmt: skip
+    pinned = f"pyfixest @ git+https://github.com/py-econometrics/pyfixest@{SHA}"
+    assert new.packages == (pinned, "numpy")
+    assert entries == [{"side": "b", "ref": ref, "resolved": pinned, "sha": SHA}]
     assert stub.calls == [("py-econometrics", "pyfixest", "main")]
 
 
 def test_python_git_ref_without_a_ref_uses_the_default_branch():
     stub = StubRefs({("o", "pkg", None): SHA})
     new, _ = resolve.resolve_side(side("python", "pkg @ git+https://github.com/o/pkg.git"), stub)
-    assert new.packages == (f"pkg @ https://codeload.github.com/o/pkg/tar.gz/{SHA}",)
+    assert new.packages == (f"pkg @ git+https://github.com/o/pkg@{SHA}",)
+    assert side_is_pinned(new)
 
 
 def test_python_fragment_and_extras_are_kept():
     stub = StubRefs({("o", "mono", "v1.2"): SHA})
     ref = "pkg[fast] @ git+https://github.com/o/mono@v1.2#subdirectory=python"
     new, _ = resolve.resolve_side(side("python", ref), stub)
-    url = f"https://codeload.github.com/o/mono/tar.gz/{SHA}#subdirectory=python"
+    url = f"git+https://github.com/o/mono@{SHA}#subdirectory=python"
     assert new.packages == (f"pkg[fast] @ {url}",)
 
 
@@ -51,7 +49,7 @@ def test_r_github_ref_is_pinned_in_paks_own_form():
     stub = StubRefs({("lrberge", "fixest", "master"): SHA})
     new, entries = resolve.resolve_side(side("r", "github::lrberge/fixest@master"), stub)
     assert new.packages == (f"github::lrberge/fixest@{SHA}",)
-    assert entries[0]["tarball"] == f"https://codeload.github.com/lrberge/fixest/tar.gz/{SHA}"
+    assert entries[0]["sha"] == SHA
     assert side_is_pinned(new)
 
 
@@ -71,7 +69,7 @@ def test_a_full_sha_needs_no_lookup():
     assert entries[0]["sha"] == SHA
     py = f"pkg @ git+https://github.com/o/pkg@{SHA}"
     new, _ = resolve.resolve_side(side("python", py), stub)
-    assert new.packages == (f"pkg @ https://codeload.github.com/o/pkg/tar.gz/{SHA}",)
+    assert new.packages == (f"pkg @ git+https://github.com/o/pkg@{SHA}",)
     assert stub.calls == []
 
 
@@ -104,7 +102,7 @@ def test_an_unknown_ref_is_left_as_given_and_noted():
     ref = "github::o/r@no-such-branch"
     new, entries = resolve.resolve_side(side("r", ref), stub, "a")
     assert new.packages == (ref,)
-    assert entries == [{"side": "a", "ref": ref, "resolved": ref, "sha": None, "tarball": None,
+    assert entries == [{"side": "a", "ref": ref, "resolved": ref, "sha": None,
                         "note": "not found on GitHub"}]  # fmt: skip
 
 

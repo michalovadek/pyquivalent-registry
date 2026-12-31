@@ -304,8 +304,8 @@ def test_resolve_a_rerun_request_with_a_git_ref(tmp_path):
     stub = StubRefs({("py-econometrics", "pyfixest", "main"): SHA})
     assert cli(["resolve", "--repo", str(repo), "--out", str(out)], None, env, refs=stub) == 0
     got = load_submission(out / "submission.json")
-    tarball = f"https://codeload.github.com/py-econometrics/pyfixest/tar.gz/{SHA}"
-    assert got.b.packages == (f"pyfixest @ {tarball}",)
+    pinned = f"pyfixest @ git+https://github.com/py-econometrics/pyfixest@{SHA}"
+    assert got.b.packages == (pinned,)
 
 
 @pytest.mark.parametrize(("sid", "req"), [("../1", ""), ("1", "x"), ("", ""), ("1", "../2")])
@@ -632,7 +632,7 @@ def git_ref_record(tmp_path: Path, pinned: str, name: str) -> Path:
 
 def test_commit_accepts_git_refs_pinned_by_the_resolve_step(tmp_path):
     sha = "0123456789abcdef0123456789abcdef01234567"
-    art = git_ref_record(tmp_path, f"pkg @ https://codeload.github.com/o/pkg/tar.gz/{sha}", "a1")
+    art = git_ref_record(tmp_path, f"pkg @ git+https://github.com/o/pkg@{sha}", "a1")
     repo = tmp_path / "repo"
     snapshot(repo, art)
     snap = json.loads((repo / "submissions" / "1.json").read_text(encoding="utf-8"))
@@ -644,7 +644,7 @@ def test_commit_accepts_git_refs_pinned_by_the_resolve_step(tmp_path):
     assert cli(args, fake(), commit_env(tmp_path, art)) == 0
 
     # a record that pinned another repository than the snapshot names is refused
-    evil = git_ref_record(tmp_path, f"pkg @ https://codeload.github.com/o/evil/tar.gz/{sha}", "a2")
+    evil = git_ref_record(tmp_path, f"pkg @ git+https://github.com/o/evil@{sha}", "a2")
     repo2 = tmp_path / "repo2"
     (repo2 / "submissions").mkdir(parents=True)
     shutil.copy(repo / "submissions" / "1.json", repo2 / "submissions" / "1.json")
@@ -805,7 +805,7 @@ def test_old_markers_are_no_longer_in_flight(tmp_path):
 
 def test_commit_refuses_a_changed_pinned_commit(tmp_path, capsys):
     sha1, sha2 = "1" * 40, "2" * 40
-    art = git_ref_record(tmp_path, f"pkg @ https://codeload.github.com/o/pkg/tar.gz/{sha2}", "p")
+    art = git_ref_record(tmp_path, f"pkg @ git+https://github.com/o/pkg@{sha2}", "p")
     repo = tmp_path / "repo"
     snapshot(repo, art)
     snap = json.loads((repo / "submissions" / "1.json").read_text(encoding="utf-8"))
